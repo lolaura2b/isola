@@ -50,6 +50,9 @@ type Tile = {
   height: number;
 };
 
+/** Below this zoom, overlapping food pins (closer than ~13 px) merge into a single pin. */
+const FOOD_PIN_MERGE_BELOW_ZOOM = 5;
+
 const SECTORS = [
   { name: "LOMBARDE", lon: 7.1528, lat: 44.2022 },
   { name: "COMBE GROSSE", lon: 7.1695, lat: 44.1945 },
@@ -479,9 +482,14 @@ export function PisteMap({
       }
     }
 
-    // 3. POIs
+    // 3. POIs (a food pin hidden inside a zoomed-out cluster never steals the tap
+    // from the pin that is actually drawn there)
+    const drawnFood = drawnFoodIds.current;
     let bestPoi: { id: string; d: number } | null = null;
     for (const item of projected.poiPts) {
+      const k = item.poi.kind;
+      const isFood = k === "restaurant" || k === "cafe" || k === "food" || k === "bar";
+      if (isFood && drawnFood && !drawnFood.has(item.poi.id)) continue;
       const sp = toScreen(item.x, item.y);
       const d = Math.hypot(sp.x - sx, sp.y - sy);
       if (d < 24 && (!bestPoi || d < bestPoi.d)) {
@@ -661,13 +669,33 @@ export function PisteMap({
       }
     }
 
-    // Food / restaurant POI pins
+    // Food / restaurant POI pins.
+    // Front de Neige and the galerie marchande pack many restaurants within a few dozen
+    // metres: when zoomed out (below FOOD_PIN_MERGE_BELOW_ZOOM), pins closer than ~13 px on
+    // screen merge into one pin (the selected one wins, otherwise the first in data order)
+    // so the map stays readable. Hidden places stay searchable and selectable from the list.
     const foodPois: { id: string; name: string; kind: string; x: number; y: number; showLabel: boolean; selected: boolean }[] = [];
-    for (const item of projected.poiPts) {
-      const isFood = item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food";
-      if (!isFood) continue;
+    const foodItems = projected.poiPts.filter(
+      (item) =>
+        item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food" || item.poi.kind === "bar",
+    );
+    const orderedFood = [...foodItems].sort(
+      (a, b) => (b.poi.id === selectedPoiId ? 1 : 0) - (a.poi.id === selectedPoiId ? 1 : 0),
+    );
+    const keptScreens: { x: number; y: number }[] = [];
+    const PIN_MERGE_PX = 13;
+    // From this zoom on, every pin is drawn (even neighbours a few metres apart), so
+    // zooming in on the Front de Neige shows and lets you tap each restaurant.
+    for (const item of orderedFood) {
       const selected = selectedPoiId === item.poi.id;
       const sp = toScreen(item.x, item.y);
+      if (
+        !selected &&
+        zoom < FOOD_PIN_MERGE_BELOW_ZOOM &&
+        keptScreens.some((k) => Math.hypot(k.x - sp.x, k.y - sp.y) < PIN_MERGE_PX)
+      )
+        continue;
+      keptScreens.push(sp);
       const showLabel =
         selected ||
         (zoom >= 0.95 && tryPlace(sp.x, sp.y - 14, item.poi.name.length * 5.6 + 26, 20));
@@ -684,6 +712,9 @@ export function PisteMap({
 
     return { peakLabels, liftLabels, pisteLabels, foodPois };
   }, [projected, view, size, zoom, selectedSet, selectedPoiId]);
+
+  const drawnFoodIds = useRef<Set<string> | null>(null);
+  drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
 
   const mePt = meFix ? project(meFix.lon, meFix.lat) : null;
   const cycleBase = () => {
