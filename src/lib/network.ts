@@ -1,5 +1,5 @@
-import resortFile from "@/data/resort.json";
-import { haversine, project, unproject } from "@/lib/geo";
+import resortFile from "../data/resort.json" with { type: "json" };
+import { project, unproject } from "./geo.ts";
 
 export type Difficulty = "novice" | "easy" | "intermediate" | "advanced" | "freeride" | "park";
 export type Kind = "piste" | "lift" | "link";

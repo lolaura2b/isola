@@ -1,29 +1,34 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Outfit", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-display: "Barlow Condensed", "Outfit", ui-sans-serif, sans-serif;
   --color-night: #0b1520;
-  --color-night-2: #162433;
-  --color-ink: #12202b;
-  --color-ink-soft: #4c5e6c;
-  --color-snow: #f4efe6;
-  --color-paper: #fbf7f0;
-  --color-glacier: #147a92;
-  --color-sun: #e6a322;
-  --color-muted: #93a4b3;
-  --color-line: #e3d8c8;
-  --color-piste-green: #1f9d55;
+  --color-night-2: #132334;
+  --color-ink: #0f1d2a;
+  --color-ink-soft: #4a5e70;
+  --color-snow: #f8fafc;
+  --color-paper: #ffffff;
+  --color-glacier: #0e7c9b;
+  --color-glacier-soft: #e0f4f9;
+  --color-sun: #eab308;
+  --color-amber: #ea580c;
+  --color-muted: #7c8fa1;
+  --color-line: #dde6ee;
+  --color-piste-green: #16a34a;
   --color-piste-blue: #1d6fbf;
-  --color-piste-red: #d23b3b;
+  --color-piste-red: #dc2626;
+  --color-piste-black: #0f172a;
+  --color-piste-freeride: #d97706;
+  --color-piste-park: #7c3aed;
   --color-skier-copper: #e07a14;
-  --color-skier-glacier: #147a92;
-  --color-skier-pine: #1f9d55;
-  --color-skier-red: #d23b3b;
-  --color-skier-indigo: #3c4db8;
-  --color-skier-rose: #b0437a;
-  --color-skier-sun: #e6a322;
-  --color-skier-violet: #7a4db8;
+  --color-skier-glacier: #0e7c9b;
+  --color-skier-pine: #16a34a;
+  --color-skier-red: #dc2626;
+  --color-skier-indigo: #3b4cca;
+  --color-skier-rose: #c02678;
+  --color-skier-sun: #d97706;
+  --color-skier-violet: #7c3aed;
   --radius-card: 1.25rem;
 }
 
@@ -31,12 +36,13 @@
   html {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
   }
   body {
     margin: 0;
     min-height: 100dvh;
-    background: var(--color-night);
-    color: var(--color-snow);
+    background: #edf4f8;
+    color: var(--color-ink);
     font-family: var(--font-sans);
     overscroll-behavior: none;
   }
@@ -44,13 +50,42 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
-  .sheet .text-muted {
-    color: var(--color-ink-soft);
+}
+
+@keyframes ping-pulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
   }
+  70% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.animate-map-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ping-pulse 1.9s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .animate-map-pulse {
+    animation: none;
   }
 }

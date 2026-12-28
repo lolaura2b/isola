@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Minus, Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Compass, Layers, LocateFixed, Minus, Plus } from "lucide-react";
 import { project, unproject } from "@/lib/geo";
-import { resort, type Match } from "@/lib/network";
-import { SKIER_VAR, diffLabel } from "@/lib/ski";
+import { LIFT_SPECS } from "@/lib/lift-specs";
+import { resort, type Difficulty, type Segment } from "@/lib/network";
+import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
+import { SKIER_VAR } from "@/lib/ski";
+import type { GeoBounds } from "@/lib/domain-helpers";
 
 export type MapFix = {
   lon: number;
@@ -17,15 +20,26 @@ export type BuddyDot = {
   colorIndex: number;
   lon: number;
   lat: number;
+  stale?: boolean;
+  agoLabel?: string;
+};
+
+export type FocusRequest = {
+  id: number;
+  bounds?: GeoBounds;
+  point?: { lon: number; lat: number; minZoom?: number };
+  /** Extra bottom padding in px when a bottom sheet is open */
+  bottomPad?: number;
 };
 
 export type TapHit =
   | { type: "segment"; segId: string; lon: number; lat: number }
   | { type: "poi"; poiId: string }
-  | { type: "peer"; peerId: string };
+  | { type: "peer"; peerId: string }
+  | { type: "ping"; pingId: string };
 
 type View = { cx: number; cy: number; scale: number };
-type BaseMap = "topo" | "sat";
+export type BaseMap = "ski" | "topo" | "sat";
 
 type Tile = {
   key: string;
@@ -35,6 +49,15 @@ type Tile = {
   width: number;
   height: number;
 };
+
+const SECTORS = [
+  { name: "LOMBARDE", lon: 7.1528, lat: 44.2022 },
+  { name: "COMBE GROSSE", lon: 7.1695, lat: 44.1945 },
+  { name: "FRONT DE NEIGE", lon: 7.1575, lat: 44.1862 },
+  { name: "PÉLEVOS", lon: 7.1558, lat: 44.1755 },
+  { name: "SAINT-SAUVEUR", lon: 7.1318, lat: 44.1765 },
+  { name: "MÉNÉ", lon: 7.1235, lat: 44.1912 },
+] as const;
 
 function latToTile(lat: number, z: number) {
   const r = (lat * Math.PI) / 180;
@@ -99,14 +122,13 @@ function collectTiles(view: View, size: { w: number; h: number }, base: BaseMap)
         const width = br.left - tl.left;
         const height = br.top - tl.top;
         if (!(width > 1) || !(height > 1)) continue;
-        const round = (n: number) => Math.round(n);
         tiles.push({
-          key: `${base}-${z}-${x}-${y}`,
+          key: `${base === "sat" ? "sat" : "otm"}-${z}-${x}-${y}`,
           url: tileUrl(base, z, x, y),
-          left: round(tl.left),
-          top: round(tl.top),
-          width: Math.max(1, round(width)),
-          height: Math.max(1, round(height)),
+          left: Math.round(tl.left),
+          top: Math.round(tl.top),
+          width: Math.max(1, Math.round(width)),
+          height: Math.max(1, Math.round(height)),
         });
       }
     }
@@ -115,462 +137,1103 @@ function collectTiles(view: View, size: { w: number; h: number }, base: BaseMap)
   return [];
 }
 
-const COLORS = {
-  green: "var(--color-piste-green)",
-  blue: "var(--color-piste-blue)",
-  red: "var(--color-piste-red)",
-  ink: "var(--color-ink)",
-  sun: "var(--color-sun)",
-  glacier: "var(--color-glacier)",
-  wash: "var(--color-snow)",
-  muted: "var(--color-muted)",
-  paper: "var(--color-paper)",
+function pisteStrokeColor(d: Difficulty | null): string {
+  switch (d) {
+    case "novice":
+      return "#16a34a";
+    case "easy":
+      return "#1d6fbf";
+    case "intermediate":
+      return "#dc2626";
+    case "advanced":
+      return "#0f172a";
+    case "freeride":
+      return "#d97706";
+    case "park":
+      return "#7c3aed";
+    default:
+      return "#1d6fbf";
+  }
+}
+
+function pingEmoji(kind: string): string {
+  return QUICK_PINGS.find((p) => p.kind === kind)?.emoji ?? "📍";
+}
+
+type ProjectedSeg = {
+  seg: Segment;
+  pts: { x: number; y: number }[];
+  path: string;
+  mid: { x: number; y: number };
+  start: { x: number; y: number };
+  end: { x: number; y: number };
 };
 
-function pisteStroke(difficulty: string | null) {
-  if (difficulty === "novice") return COLORS.green;
-  if (difficulty === "easy") return COLORS.blue;
-  if (difficulty === "intermediate") return COLORS.red;
-  return COLORS.ink;
-}
-
-function pathOf(coords: [number, number, number][]) {
-  return coords
-    .map((c, i) => {
-      const p = project(c[0], c[1]);
-      return `${i === 0 ? "M" : "L"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-    })
-    .join(" ");
-}
-
 export function PisteMap({
-  fix,
-  follow,
-  onUserMove,
-  match,
-  highlightIds,
-  routeLine,
-  buddies,
-  onTap,
+  meFix,
   meColor,
+  follow,
+  onFollowToggle,
+  onUserInteract,
+  buddies,
+  pings,
+  routeLine,
+  selectedSegIds,
+  selectedPoiId,
+  focusRequest,
+  gpsActive,
+  onTap,
 }: {
-  fix: MapFix | null;
-  follow: boolean;
-  onUserMove: () => void;
-  match: Match | null;
-  highlightIds: string[];
-  routeLine: [number, number][] | null;
-  buddies: BuddyDot[];
-  onTap: (hit: TapHit) => void;
+  meFix: MapFix | null;
   meColor?: string;
+  follow: boolean;
+  onFollowToggle: () => void;
+  onUserInteract: () => void;
+  buddies: BuddyDot[];
+  pings: SessionPing[];
+  routeLine: [number, number][] | null;
+  selectedSegIds: string[];
+  selectedPoiId: string | null;
+  focusRequest: FocusRequest | null;
+  gpsActive: boolean;
+  onTap: (hit: TapHit) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 360, h: 480 });
-  const [view, setView] = useState<View>({ cx: 0, cy: 0, scale: 0.08 });
-  const [base, setBase] = useState<BaseMap>("topo");
-  const [mounted, setMounted] = useState(false);
-  const fitScale = useRef(0.08);
-  const viewRef = useRef(view);
-  const followRef = useRef(follow);
-  const onTapRef = useRef(onTap);
-  const onUserMoveRef = useRef(onUserMove);
-  const moved = useRef(false);
-  onTapRef.current = onTap;
-  onUserMoveRef.current = onUserMove;
-  viewRef.current = view;
-  followRef.current = follow;
+  const [size, setSize] = useState({ w: 390, h: 720 });
+  const [base, setBase] = useState<BaseMap>("ski");
+  const fitScale = useRef(0.12);
+  const animRef = useRef<number | null>(null);
 
-  const drawn = useMemo(() => {
-    return resort.segments.map((seg) => {
-      const pts = seg.coords.map(([lon, lat]) => project(lon, lat));
-      let best = 0;
-      let at = 1;
-      for (let i = 1; i < pts.length; i++) {
-        const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-        if (len > best) {
-          best = len;
-          at = i;
-        }
-      }
-      const a = pts[Math.max(0, at - 1)];
-      const b = pts[at] ?? a;
-      let deg = Math.round(((-Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI) * 100) / 100;
-      if (deg > 90) deg -= 180;
-      if (deg < -90) deg += 180;
-      return {
-        seg,
-        d: pathOf(seg.coords),
-        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
-        worldLen: best,
-        deg,
-      };
+  const projected = useMemo(() => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    const segs: ProjectedSeg[] = resort.segments.map((seg) => {
+      const pts = seg.coords.map(([lon, lat]) => {
+        const p = project(lon, lat);
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+        return p;
+      });
+      const path = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`).join(" ");
+      const mid = pts[Math.floor(pts.length / 2)] ?? { x: 0, y: 0 };
+      const start = pts[0] ?? mid;
+      const end = pts[pts.length - 1] ?? mid;
+      return { seg, pts, path, mid, start, end };
     });
+
+    const poiPts = resort.pois.map((poi) => ({
+      poi,
+      ...project(poi.lon, poi.lat),
+    }));
+
+    const sectorPts = SECTORS.map((s) => ({
+      ...s,
+      ...project(s.lon, s.lat),
+    }));
+
+    return {
+      segs,
+      pistes: segs.filter((s) => s.seg.kind === "piste"),
+      lifts: segs.filter((s) => s.seg.kind === "lift"),
+      links: segs.filter((s) => s.seg.kind === "link"),
+      poiPts,
+      sectorPts,
+      bounds: { minX, maxX, minY, maxY },
+    };
   }, []);
 
-  const fitAll = () => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const seg of resort.segments) {
-      for (const [lon, lat] of seg.coords) {
-        const p = project(lon, lat);
-        minX = Math.min(minX, p.x);
-        minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x);
-        maxY = Math.max(maxY, p.y);
-      }
+  const computeFitAll = useCallback(
+    (w: number, h: number): View => {
+      const { minX, maxX, minY, maxY } = projected.bounds;
+      const spanX = Math.max(100, maxX - minX);
+      const spanY = Math.max(100, maxY - minY);
+      const scale = Math.min((w * 0.86) / spanX, (h * 0.72) / spanY);
+      fitScale.current = scale;
+      return {
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        scale,
+      };
+    },
+    [projected.bounds],
+  );
+
+  const [view, setView] = useState<View>(() => computeFitAll(390, 720));
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const stopAnim = useCallback(() => {
+    if (animRef.current != null) {
+      cancelAnimationFrame(animRef.current);
+      animRef.current = null;
     }
-    const w = wrap.clientWidth;
-    const h = wrap.clientHeight;
-    if (w < 80 || h < 80) return;
-    const scale = Math.max(
-      0.01,
-      Math.min((w - 36) / Math.max(maxX - minX, 1), (h - 36) / Math.max(maxY - minY, 1)),
-    );
-    fitScale.current = scale;
-    setView({ cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, scale });
+  }, []);
+
+  const animateTo = useCallback(
+    (target: View, durationMs = 380) => {
+      stopAnim();
+      const start = { ...viewRef.current };
+      const t0 = performance.now();
+      const tick = (now: number) => {
+        const raw = Math.min(1, (now - t0) / durationMs);
+        const t = 1 - (1 - raw) ** 3; // cubic ease-out
+        setView({
+          cx: start.cx + (target.cx - start.cx) * t,
+          cy: start.cy + (target.cy - start.cy) * t,
+          scale: start.scale + (target.scale - start.scale) * t,
+        });
+        if (raw < 1) {
+          animRef.current = requestAnimationFrame(tick);
+        } else {
+          animRef.current = null;
+        }
+      };
+      animRef.current = requestAnimationFrame(tick);
+    },
+    [stopAnim],
+  );
+
+  useEffect(() => stopAnim, [stopAnim]);
+
+  // Resize observer
+  const didInitialFit = useRef(false);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 40 || rect.height < 40) return;
+      setSize({ w: rect.width, h: rect.height });
+      const fit = computeFitAll(rect.width, rect.height);
+      if (!didInitialFit.current) {
+        didInitialFit.current = true;
+        setView(fit);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [computeFitAll]);
+
+  // Handle smooth focus requests (search result, served piste, buddy, ping, route)
+  useEffect(() => {
+    if (!focusRequest) return;
+    const minS = Math.max(fitScale.current, 0.02) * 0.7;
+    const maxS = Math.max(fitScale.current, 0.02) * 16;
+    const bottomPad = focusRequest.bottomPad ?? 0;
+    const usableH = Math.max(180, size.h - bottomPad - 110);
+    const usableW = Math.max(180, size.w - 72);
+
+    if (focusRequest.bounds) {
+      const sw = project(focusRequest.bounds.minLon, focusRequest.bounds.minLat);
+      const ne = project(focusRequest.bounds.maxLon, focusRequest.bounds.maxLat);
+      const spanX = Math.max(180, Math.abs(ne.x - sw.x));
+      const spanY = Math.max(180, Math.abs(ne.y - sw.y));
+      const rawScale = Math.min((usableW * 0.78) / spanX, (usableH * 0.72) / spanY);
+      const targetScale = Math.max(minS * 1.4, Math.min(maxS * 0.75, rawScale));
+      const cx = (sw.x + ne.x) / 2;
+      // Offset slightly downward in world Y so item centers in the visible area above bottom sheet
+      const offsetScreenY = bottomPad * 0.32;
+      const cy = (sw.y + ne.y) / 2 - offsetScreenY / targetScale;
+      animateTo({ cx, cy, scale: targetScale });
+    } else if (focusRequest.point) {
+      const p = project(focusRequest.point.lon, focusRequest.point.lat);
+      const desiredZoom = focusRequest.point.minZoom ?? 2.4;
+      const targetScale = Math.min(maxS, Math.max(viewRef.current.scale, fitScale.current * desiredZoom));
+      const offsetScreenY = bottomPad * 0.3;
+      animateTo({ cx: p.x, cy: p.y - offsetScreenY / targetScale, scale: targetScale });
+    }
+  }, [focusRequest, size.w, size.h, animateTo]);
+
+  // Follow user GPS ONLY when follow === true
+  useEffect(() => {
+    if (!follow || !meFix) return;
+    const p = project(meFix.lon, meFix.lat);
+    const minFollowScale = fitScale.current * 2.1;
+    setView((v) => ({
+      cx: p.x,
+      cy: p.y,
+      scale: Math.max(v.scale, minFollowScale),
+    }));
+  }, [follow, meFix]);
+
+  const fitAll = useCallback(() => {
+    onUserInteract();
+    animateTo(computeFitAll(size.w, size.h), 320);
+  }, [onUserInteract, animateTo, computeFitAll, size.w, size.h]);
+
+  // Pointer & pinch gestures
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{
+    moved: boolean;
+    startX: number;
+    startY: number;
+    startView: View;
+    pinchDist: number;
+    pinchMid: { x: number; y: number };
+  } | null>(null);
+
+  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = [...pointers.current.values()];
+    if (pts.length === 1) {
+      gesture.current = {
+        moved: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        startView: viewRef.current,
+        pinchDist: 0,
+        pinchMid: { x: e.clientX, y: e.clientY },
+      };
+    } else if (pts.length === 2) {
+      stopAnim();
+      onUserInteract();
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      gesture.current = {
+        moved: true,
+        startX: 0,
+        startY: 0,
+        startView: viewRef.current,
+        pinchDist: Math.max(10, dist),
+        pinchMid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
+      };
+    }
   };
 
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-    const apply = () => setSize({ w: wrap.clientWidth, h: wrap.clientHeight });
-    apply();
-    fitAll();
-    setMounted(true);
-    const observer = new ResizeObserver(() => {
-      apply();
-      if (fitScale.current < 0.01) fitAll();
-    });
-    observer.observe(wrap);
-    return () => observer.disconnect();
-    // fit once
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    if (!g) return;
+    const pts = [...pointers.current.values()];
 
-  useEffect(() => {
-    if (!follow || !fix || !Number.isFinite(fix.lon) || !Number.isFinite(fix.lat)) return;
-    const p = project(fix.lon, fix.lat);
-    setView((current) => {
-      const floor = Math.max(fitScale.current, 0.02);
-      const scale = Math.min(floor * 16, Math.max(current?.scale ?? floor, floor * 2.1));
-      return { cx: p.x, cy: p.y, scale };
-    });
-  }, [follow, fix]);
-
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-    const pointers = new Map<number, { x: number; y: number }>();
-    let drag: { x: number; y: number; cx: number; cy: number } | null = null;
-    let pinch: { dist: number; scale: number; cx: number; cy: number; sx: number; sy: number } | null = null;
-    let lastTap = 0;
-
-    const local = (event: PointerEvent) => {
-      const rect = wrap.getBoundingClientRect();
-      return { x: event.clientX - rect.left, y: event.clientY - rect.top, w: rect.width, h: rect.height, cx: event.clientX, cy: event.clientY };
-    };
-
-    const onDown = (event: PointerEvent) => {
-      if ((event.target as Element | null)?.closest("button")) return;
-      wrap.setPointerCapture(event.pointerId);
-      const p = local(event);
-      pointers.set(event.pointerId, p);
-      moved.current = false;
-      if (pointers.size >= 2) {
-        const [a, b] = [...pointers.values()];
-        const dist = Math.hypot(a.x - b.x, a.y - b.y);
-        pinch = { dist, scale: viewRef.current.scale, cx: viewRef.current.cx, cy: viewRef.current.cy, sx: (a.x + b.x) / 2, sy: (a.y + b.y) / 2 };
-        drag = null;
-      } else {
-        drag = { x: p.x, y: p.y, cx: viewRef.current.cx, cy: viewRef.current.cy };
+    if (pts.length === 1) {
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (!g.moved && Math.hypot(dx, dy) > 6) {
+        g.moved = true;
+        stopAnim();
+        onUserInteract();
       }
-    };
-    const onMove = (event: PointerEvent) => {
-      if (!pointers.has(event.pointerId)) return;
-      const p = local(event);
-      pointers.set(event.pointerId, p);
-      if (pointers.size >= 2 && pinch) {
-        const [a, b] = [...pointers.values()];
-        const dist = Math.max(16, Math.hypot(a.x - b.x, a.y - b.y));
-        const scale = Math.min(fitScale.current * 16, Math.max(fitScale.current * 0.7, pinch.scale * (dist / pinch.dist)));
-        const worldX = pinch.cx + (pinch.sx - p.w / 2) / pinch.scale;
-        const worldY = pinch.cy - (pinch.sy - p.h / 2) / pinch.scale;
+      if (g.moved) {
         setView({
-          scale,
-          cx: worldX - (pinch.sx - p.w / 2) / scale,
-          cy: worldY + (pinch.sy - p.h / 2) / scale,
+          ...g.startView,
+          cx: g.startView.cx - dx / g.startView.scale,
+          cy: g.startView.cy + dy / g.startView.scale,
         });
-        moved.current = true;
-        if (followRef.current) onUserMoveRef.current();
-        return;
       }
-      if (!drag) return;
-      const dx = p.x - drag.x;
-      const dy = p.y - drag.y;
-      const originX = drag.cx;
-      const originY = drag.cy;
-      if (Math.hypot(dx, dy) > 6) {
-        moved.current = true;
-        if (followRef.current) onUserMoveRef.current();
-      }
-      setView((current) => ({
-        cx: originX - dx / Math.max(current.scale, 0.0001),
-        cy: originY + dy / Math.max(current.scale, 0.0001),
-        scale: Math.max(current.scale, 0.0001),
-      }));
-    };
-    const onUp = (event: PointerEvent) => {
-      pointers.delete(event.pointerId);
-      if (pointers.size < 2) pinch = null;
-      const wasMoved = moved.current;
-      if (pointers.size === 0) drag = null;
-      if (wasMoved || event.type === "pointercancel") return;
-      const now = Date.now();
-      const p = local(event);
-      if (now - lastTap < 280) {
-        lastTap = 0;
-        const worldX = viewRef.current.cx + (p.x - p.w / 2) / viewRef.current.scale;
-        const worldY = viewRef.current.cy - (p.y - p.h / 2) / viewRef.current.scale;
-        const scale = Math.min(fitScale.current * 16, viewRef.current.scale * 1.8);
-        setView({
-          scale,
-          cx: worldX - (p.x - p.w / 2) / scale,
-          cy: worldY + (p.y - p.h / 2) / scale,
-        });
-        return;
-      }
-      lastTap = now;
-      const target = document.elementFromPoint(p.cx, p.cy);
-      const peer = target?.closest("[data-peer]")?.getAttribute("data-peer");
-      if (peer) {
-        onTapRef.current({ type: "peer", peerId: peer });
-        return;
-      }
-      const poi = target?.closest("[data-poi]")?.getAttribute("data-poi");
-      if (poi) {
-        onTapRef.current({ type: "poi", poiId: poi });
-        return;
-      }
-      const segId = target?.closest("[data-seg]")?.getAttribute("data-seg");
-      if (segId) {
-        const worldX = viewRef.current.cx + (p.x - p.w / 2) / viewRef.current.scale;
-        const worldY = viewRef.current.cy - (p.y - p.h / 2) / viewRef.current.scale;
-        const lon = worldX / (111320 * Math.cos((44.186 * Math.PI) / 180)) + 7.155;
-        const lat = worldY / 111320 + 44.186;
-        onTapRef.current({ type: "segment", segId, lon, lat });
-      }
-    };
-    wrap.addEventListener("pointerdown", onDown);
-    wrap.addEventListener("pointermove", onMove);
-    wrap.addEventListener("pointerup", onUp);
-    wrap.addEventListener("pointercancel", onUp);
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const rect = wrap.getBoundingClientRect();
-      const sx = event.clientX - rect.left;
-      const sy = event.clientY - rect.top;
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-      setView((current) => {
-        const scale = Math.min(fitScale.current * 16, Math.max(fitScale.current * 0.7, current.scale * factor));
-        const worldX = current.cx + (sx - rect.width / 2) / current.scale;
-        const worldY = current.cy - (sy - rect.height / 2) / current.scale;
-        return { scale, cx: worldX - (sx - rect.width / 2) / scale, cy: worldY + (sy - rect.height / 2) / scale };
+    } else if (pts.length >= 2 && g.pinchDist > 0) {
+      const rect = wrapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      const minS = Math.max(fitScale.current, 0.02) * 0.65;
+      const maxS = Math.max(fitScale.current, 0.02) * 18;
+      const nextScale = Math.max(minS, Math.min(maxS, g.startView.scale * (dist / g.pinchDist)));
+      const anchorWorldX = g.startView.cx + (g.pinchMid.x - rect.left - size.w / 2) / g.startView.scale;
+      const anchorWorldY = g.startView.cy - (g.pinchMid.y - rect.top - size.h / 2) / g.startView.scale;
+      setView({
+        scale: nextScale,
+        cx: anchorWorldX - (mid.x - rect.left - size.w / 2) / nextScale,
+        cy: anchorWorldY + (mid.y - rect.top - size.h / 2) / nextScale,
       });
-    };
-    wrap.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      wrap.removeEventListener("pointerdown", onDown);
-      wrap.removeEventListener("pointermove", onMove);
-      wrap.removeEventListener("pointerup", onUp);
-      wrap.removeEventListener("pointercancel", onUp);
-      wrap.removeEventListener("wheel", onWheel);
-    };
-  }, []);
+    }
+  };
 
-  const zoom = view.scale / Math.max(fitScale.current, 0.0001);
-  const labels = (() => {
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
+  const handleTapAt = (clientX: number, clientY: number) => {
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const wx = viewRef.current.cx + (sx - size.w / 2) / viewRef.current.scale;
+    const wy = viewRef.current.cy - (sy - size.h / 2) / viewRef.current.scale;
     const toScreen = (x: number, y: number) => ({
-      sx: size.w / 2 + (x - view.cx) * view.scale,
-      sy: size.h / 2 - (y - view.cy) * view.scale,
+      x: size.w / 2 + (x - viewRef.current.cx) * viewRef.current.scale,
+      y: size.h / 2 - (y - viewRef.current.cy) * viewRef.current.scale,
     });
-    return drawn
-      .filter((item) => item.seg.kind !== "link" && item.seg.name && !item.seg.name.startsWith("Piste "))
-      .sort((a, b) => b.seg.lengthM - a.seg.lengthM)
-      .filter((item) => {
-        const pix = item.worldLen * view.scale;
-        const showLift = item.seg.kind === "lift" && (pix > 78 || zoom > 1.6);
-        const showPiste = item.seg.kind === "piste" && ((zoom > 1.15 && item.seg.lengthM > 1400 && pix > 80) || (zoom > 2 && pix > 48));
-        if (!showLift && !showPiste) return false;
-        const text = item.seg.kind === "lift" ? item.seg.name : `${diffLabel(item.seg.difficulty)} ${item.seg.name}`;
-        const s = toScreen(item.mid.x, item.mid.y);
-        const w = text.length * 7.2;
-        const h = 16;
-        if (s.sx < 8 || s.sy < 8 || s.sx > size.w - 8 || s.sy > size.h - 8) return false;
-        if (placed.some((box) => Math.abs(box.x - s.sx) < (box.w + w) / 2 && Math.abs(box.y - s.sy) < (box.h + h) / 2)) return false;
-        placed.push({ x: s.sx, y: s.sy, w, h });
-        return true;
+
+    // 1. Pings
+    for (const ping of pings) {
+      if (ping.lon == null || ping.lat == null) continue;
+      const p = project(ping.lon, ping.lat);
+      const sp = toScreen(p.x, p.y);
+      if (Math.hypot(sp.x - sx, sp.y - sy) < 26) {
+        onTap({ type: "ping", pingId: ping.id });
+        return;
+      }
+    }
+
+    // 2. Buddies
+    for (const b of buddies) {
+      const p = project(b.lon, b.lat);
+      const sp = toScreen(p.x, p.y);
+      if (Math.hypot(sp.x - sx, sp.y - sy) < 24) {
+        onTap({ type: "peer", peerId: b.id });
+        return;
+      }
+    }
+
+    // 3. POIs
+    let bestPoi: { id: string; d: number } | null = null;
+    for (const item of projected.poiPts) {
+      const sp = toScreen(item.x, item.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d < 24 && (!bestPoi || d < bestPoi.d)) {
+        bestPoi = { id: item.poi.id, d };
+      }
+    }
+    if (bestPoi) {
+      onTap({ type: "poi", poiId: bestPoi.id });
+      return;
+    }
+
+    // 4. Lifts & Pistes
+    let bestSeg: { segId: string; d: number } | null = null;
+    for (const item of [...projected.lifts, ...projected.pistes]) {
+      for (let i = 1; i < item.pts.length; i++) {
+        const a = toScreen(item.pts[i - 1].x, item.pts[i - 1].y);
+        const b = toScreen(item.pts[i].x, item.pts[i].y);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((sx - a.x) * dx + (sy - a.y) * dy) / len2)) : 0;
+        const d = Math.hypot(sx - (a.x + dx * t), sy - (a.y + dy * t));
+        if (d < 18 && (!bestSeg || d < bestSeg.d)) {
+          bestSeg = { segId: item.seg.id, d };
+        }
+      }
+    }
+    if (bestSeg) {
+      const ll = unproject(wx, wy);
+      onTap({ type: "segment", segId: bestSeg.segId, lon: ll.lon, lat: ll.lat });
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const g = gesture.current;
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size === 0) {
+      if (g && !g.moved) handleTapAt(e.clientX, e.clientY);
+      gesture.current = null;
+    }
+  };
+
+  const onWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    stopAnim();
+    onUserInteract();
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    const minS = Math.max(fitScale.current, 0.02) * 0.65;
+    const maxS = Math.max(fitScale.current, 0.02) * 18;
+    setView((v) => {
+      const nextScale = Math.max(minS, Math.min(maxS, v.scale * factor));
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const wx = v.cx + (sx - size.w / 2) / v.scale;
+      const wy = v.cy - (sy - size.h / 2) / v.scale;
+      return {
+        scale: nextScale,
+        cx: wx - (sx - size.w / 2) / nextScale,
+        cy: wy + (sy - size.h / 2) / nextScale,
+      };
+    });
+  };
+
+  const zoom = view.scale / Math.max(fitScale.current, 0.001);
+  const px = (n: number) => n / view.scale;
+  const selectedSet = useMemo(() => new Set(selectedSegIds), [selectedSegIds]);
+  const tiles = useMemo(() => collectTiles(view, size, base), [view, size, base]);
+
+  const routePath = useMemo(() => {
+    if (!routeLine || routeLine.length < 2) return null;
+    return routeLine
+      .map(([lon, lat], i) => {
+        const p = project(lon, lat);
+        return `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`;
+      })
+      .join(" ");
+  }, [routeLine]);
+
+  // Smart screen-space collision avoidance for piste & lift labels so the map stays crisp
+  const visibleLabels = useMemo(() => {
+    const occupied: { x: number; y: number; w: number; h: number }[] = [];
+    const toScreen = (x: number, y: number) => ({
+      x: size.w / 2 + (x - view.cx) * view.scale,
+      y: size.h / 2 - (y - view.cy) * view.scale,
+    });
+    const tryPlace = (sx: number, sy: number, w: number, h: number) => {
+      if (sx < -40 || sx > size.w + 40 || sy < 50 || sy > size.h - 70) return false;
+      for (const box of occupied) {
+        if (Math.abs(box.x - sx) < (box.w + w) * 0.52 && Math.abs(box.y - sy) < (box.h + h) * 0.55) {
+          return false;
+        }
+      }
+      occupied.push({ x: sx, y: sy, w, h });
+      return true;
+    };
+
+    // Reserve space for summits first
+    const peakLabels: { id: string; name: string; ele: number; x: number; y: number }[] = [];
+    if (zoom >= 0.65) {
+      for (const item of projected.poiPts) {
+        if (item.poi.kind !== "peak") continue;
+        const sp = toScreen(item.x, item.y);
+        if (tryPlace(sp.x, sp.y - 14, item.poi.name.length * 6 + 34, 20)) {
+          peakLabels.push({ id: item.poi.id, name: item.poi.name, ele: item.poi.ele, x: item.x, y: item.y });
+        }
+      }
+    }
+
+    // Reserve space for lift badges
+    const liftLabels: { id: string; name: string; shortCode: string; x: number; y: number; selected: boolean }[] = [];
+    const sortedLifts = [...projected.lifts].sort((a, b) => {
+      const aSel = selectedSet.has(a.seg.id) ? 1 : 0;
+      const bSel = selectedSet.has(b.seg.id) ? 1 : 0;
+      if (aSel !== bSel) return bSel - aSel;
+      const aMajor = a.seg.aerialway === "gondola" || a.seg.aerialway === "chair_lift" ? 1 : 0;
+      const bMajor = b.seg.aerialway === "gondola" || b.seg.aerialway === "chair_lift" ? 1 : 0;
+      return bMajor - aMajor || b.seg.lengthM - a.seg.lengthM;
+    });
+    for (const item of sortedLifts) {
+      const selected = selectedSet.has(item.seg.id);
+      const isMajor = item.seg.aerialway === "gondola" || item.seg.aerialway === "chair_lift";
+      if (!selected && !isMajor && zoom < 1.25) continue;
+      if (!selected && isMajor && zoom < 0.85) continue;
+      const spec = LIFT_SPECS[item.seg.id];
+      const shortCode = spec?.shortCode ?? "RM";
+      const sp = toScreen(item.mid.x, item.mid.y);
+      const approxW = (shortCode.length + item.seg.name.length) * 5.8 + 26;
+      if (selected || tryPlace(sp.x, sp.y, approxW, 22)) {
+        liftLabels.push({
+          id: item.seg.id,
+          name: item.seg.name,
+          shortCode,
+          x: item.mid.x,
+          y: item.mid.y,
+          selected,
+        });
+      }
+    }
+
+    // Reserve space for piste pills
+    const pisteLabels: { id: string; name: string; color: string; x: number; y: number; selected: boolean }[] = [];
+    const seenPisteNames = new Set<string>();
+    const sortedPistes = [...projected.pistes].sort((a, b) => {
+      const aSel = selectedSet.has(a.seg.id) ? 1 : 0;
+      const bSel = selectedSet.has(b.seg.id) ? 1 : 0;
+      if (aSel !== bSel) return bSel - aSel;
+      return b.seg.lengthM - a.seg.lengthM;
+    });
+    for (const item of sortedPistes) {
+      const selected = selectedSet.has(item.seg.id);
+      if (!item.seg.name || item.seg.name === "Liaison") continue;
+      if (!selected && zoom < 1.05) continue;
+      if (!selected && seenPisteNames.has(item.seg.name)) continue;
+      const sp = toScreen(item.mid.x, item.mid.y);
+      const approxW = item.seg.name.length * 5.6 + 24;
+      if (selected || tryPlace(sp.x, sp.y, approxW, 20)) {
+        seenPisteNames.add(item.seg.name);
+        pisteLabels.push({
+          id: item.seg.id,
+          name: item.seg.name,
+          color: pisteStrokeColor(item.seg.difficulty),
+          x: item.mid.x,
+          y: item.mid.y,
+          selected,
+        });
+      }
+    }
+
+    // Food / restaurant POI pins
+    const foodPois: { id: string; name: string; kind: string; x: number; y: number; showLabel: boolean; selected: boolean }[] = [];
+    for (const item of projected.poiPts) {
+      const isFood = item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food";
+      if (!isFood) continue;
+      const selected = selectedPoiId === item.poi.id;
+      const sp = toScreen(item.x, item.y);
+      const showLabel =
+        selected ||
+        (zoom >= 0.95 && tryPlace(sp.x, sp.y - 14, item.poi.name.length * 5.6 + 26, 20));
+      foodPois.push({
+        id: item.poi.id,
+        name: item.poi.name,
+        kind: item.poi.kind,
+        x: item.x,
+        y: item.y,
+        showLabel,
+        selected,
       });
-  })();
-  const drawScale = Number.isFinite(view.scale) && view.scale > 0 ? view.scale : 0.08;
-  const drawCx = Number.isFinite(view.cx) ? view.cx : 0;
-  const drawCy = Number.isFinite(view.cy) ? view.cy : 0;
-  const px = (n: number) => n / drawScale;
-  const tiles = mounted ? collectTiles({ cx: drawCx, cy: drawCy, scale: drawScale }, size, base) : [];
-  const me = fix && Number.isFinite(fix.lon) && Number.isFinite(fix.lat) ? project(fix.lon, fix.lat) : null;
-  const routeD =
-    routeLine && routeLine.length > 1
-      ? routeLine
-          .filter((c) => c && Number.isFinite(c[0]) && Number.isFinite(c[1]))
-          .map((c, i) => {
-            const p = project(c[0], c[1]);
-            return `${i === 0 ? "M" : "L"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-          })
-          .join(" ")
-      : "";
+    }
+
+    return { peakLabels, liftLabels, pisteLabels, foodPois };
+  }, [projected, view, size, zoom, selectedSet, selectedPoiId]);
+
+  const mePt = meFix ? project(meFix.lon, meFix.lat) : null;
+  const cycleBase = () => {
+    setBase((cur) => (cur === "ski" ? "topo" : cur === "topo" ? "sat" : "ski"));
+  };
+  const baseLabel = base === "ski" ? "SKI" : base === "topo" ? "TOPO" : "SAT";
+
+  const vbX = view.cx - size.w / 2 / view.scale;
+  const vbY = -view.cy - size.h / 2 / view.scale;
+  const vbW = size.w / view.scale;
+  const vbH = size.h / view.scale;
+
+  const tileLayerStyle: React.CSSProperties =
+    base === "ski"
+      ? {
+          opacity: 0.48,
+          filter: "saturate(0.16) brightness(1.18) contrast(0.92)",
+        }
+      : base === "topo"
+        ? { opacity: 0.88 }
+        : { opacity: 0.95 };
 
   return (
-    <div ref={wrapRef} className="relative h-full w-full overflow-hidden bg-[#d5e2ea] touch-none">
-      <div className="pointer-events-none absolute inset-0">
+    <div
+      ref={wrapRef}
+      className="relative h-full w-full overflow-hidden select-none touch-none"
+      style={{ background: base === "sat" ? "#0f1d2a" : "#eaf2f7" }}
+    >
+      {/* Base Map Tiles */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" style={tileLayerStyle}>
         {tiles.map((tile) => (
           <img
             key={tile.key}
             src={tile.url}
             alt=""
             draggable={false}
-            className="absolute max-w-none select-none"
-            style={{ left: tile.left, top: tile.top, width: tile.width, height: tile.height }}
+            className="absolute max-w-none"
+            style={{
+              left: tile.left,
+              top: tile.top,
+              width: tile.width,
+              height: tile.height,
+            }}
           />
         ))}
       </div>
-      <svg className="absolute inset-0 h-full w-full" viewBox={`0 0 ${size.w} ${size.h}`} role="img" aria-label="Plan des pistes d'Isola 2000">
-        <g transform={`translate(${size.w / 2} ${size.h / 2}) scale(${drawScale} ${-drawScale}) translate(${-drawCx} ${-drawCy})`}>
-          {drawn
-            .filter((item) => item.seg.kind === "link")
-            .map((item) => (
-              <path key={item.seg.id} d={item.d} fill="none" stroke={COLORS.muted} strokeOpacity={0.45} strokeWidth={px(1.5)} strokeDasharray={`${px(4)} ${px(6)}`} strokeLinecap="round" />
-            ))}
-          {drawn
-            .filter((item) => item.seg.kind === "lift")
-            .map((item) => (
-              <g key={item.seg.id}>
-                <path d={item.d} fill="none" stroke={COLORS.wash} strokeWidth={px(8)} strokeLinecap="round" />
-                <path data-seg={item.seg.id} d={item.d} fill="none" stroke={COLORS.ink} strokeWidth={px(4)} strokeLinecap="round" strokeDasharray={`${px(8)} ${px(6)}`} className="cursor-pointer" />
-              </g>
-            ))}
-          {drawn
-            .filter((item) => item.seg.kind === "piste")
-            .map((item) => {
-              const active = match?.segId === item.seg.id || highlightIds.includes(item.seg.id);
-              return (
-                <g key={item.seg.id}>
-                  <path d={item.d} fill="none" stroke={COLORS.wash} strokeWidth={px(active ? 12 : 8)} strokeLinecap="round" strokeLinejoin="round" />
-                  <path
-                    data-seg={item.seg.id}
-                    d={item.d}
-                    fill="none"
-                    stroke={pisteStroke(item.seg.difficulty)}
-                    strokeWidth={px(active ? 7 : 4.5)}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="cursor-pointer"
+
+      {/* Subtle cool alpine snow veil in Plan Ski mode so pistes pop like a resort map */}
+      {base === "ski" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(circle at 50% 40%, rgba(255,255,255,0.22), rgba(226,238,247,0.34))",
+          }}
+        />
+      )}
+
+      {/* Vector Ski Map Layer */}
+      <svg
+        className="absolute inset-0 h-full w-full"
+        viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onWheel={onWheel}
+      >
+        {/* Sector watermarks */}
+        {zoom < 2.6 &&
+          projected.sectorPts.map((s) => (
+            <text
+              key={s.name}
+              x={s.x}
+              y={-s.y}
+              textAnchor="middle"
+              fontSize={px(10.5)}
+              fontWeight={700}
+              letterSpacing={px(1.8)}
+              fill={base === "sat" ? "rgba(255,255,255,0.62)" : "rgba(15,29,42,0.32)"}
+              style={{ pointerEvents: "none" }}
+            >
+              {s.name}
+            </text>
+          ))}
+
+        {/* Link paths */}
+        {projected.links.map((item) => (
+          <path
+            key={item.seg.id}
+            d={item.path}
+            fill="none"
+            stroke={base === "sat" ? "rgba(255,255,255,0.35)" : "rgba(71,85,105,0.35)"}
+            strokeWidth={px(1.6)}
+            strokeDasharray={`${px(3)} ${px(3)}`}
+            strokeLinecap="round"
+          />
+        ))}
+
+        {/* Pistes — crisp white halo/casing + vivid difficulty color */}
+        {projected.pistes.map((item) => {
+          const isSelected = selectedSet.has(item.seg.id);
+          const color = pisteStrokeColor(item.seg.difficulty);
+          const isFreeride = item.seg.difficulty === "freeride";
+          return (
+            <g key={item.seg.id}>
+              {isSelected && (
+                <path
+                  d={item.path}
+                  fill="none"
+                  stroke="#facc15"
+                  strokeOpacity={0.78}
+                  strokeWidth={px(12)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              <path
+                d={item.path}
+                fill="none"
+                stroke="#ffffff"
+                strokeOpacity={base === "sat" ? 0.92 : 0.96}
+                strokeWidth={px(isSelected ? 7.6 : 5.4)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={item.path}
+                fill="none"
+                stroke={color}
+                strokeWidth={px(isSelected ? 4.8 : 3.1)}
+                strokeDasharray={isFreeride ? `${px(6)} ${px(4)}` : undefined}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
+          );
+        })}
+
+        {/* Lifts — distinct cable style with dark casing, dashed line & station dots */}
+        {projected.lifts.map((item) => {
+          const isSelected = selectedSet.has(item.seg.id);
+          const isGondola = item.seg.aerialway === "gondola";
+          const isChair = item.seg.aerialway === "chair_lift";
+          const cableColor = isGondola ? "#0f172a" : isChair ? "#1e293b" : "#334155";
+          return (
+            <g key={item.seg.id}>
+              {isSelected && (
+                <path
+                  d={item.path}
+                  fill="none"
+                  stroke="#facc15"
+                  strokeOpacity={0.85}
+                  strokeWidth={px(11)}
+                  strokeLinecap="round"
+                />
+              )}
+              <path
+                d={item.path}
+                fill="none"
+                stroke="#ffffff"
+                strokeOpacity={0.92}
+                strokeWidth={px(isSelected ? 6.2 : 4.2)}
+                strokeLinecap="round"
+              />
+              <path
+                d={item.path}
+                fill="none"
+                stroke={cableColor}
+                strokeWidth={px(isSelected ? 3.2 : isGondola ? 2.6 : 2.1)}
+                strokeDasharray={isGondola ? `${px(7)} ${px(3)}` : `${px(4.5)} ${px(3.5)}`}
+                strokeLinecap="round"
+              />
+              {/* Base & top station nodes */}
+              <circle
+                cx={item.start.x}
+                cy={-item.start.y}
+                r={px(isSelected ? 4.8 : 3.3)}
+                fill="#ffffff"
+                stroke={cableColor}
+                strokeWidth={px(1.8)}
+              />
+              <circle
+                cx={item.end.x}
+                cy={-item.end.y}
+                r={px(isSelected ? 5.2 : 3.6)}
+                fill={isSelected ? "#eab308" : cableColor}
+                stroke="#ffffff"
+                strokeWidth={px(1.6)}
+              />
+            </g>
+          );
+        })}
+
+        {/* Active Route Overlay */}
+        {routePath && (
+          <g>
+            <path
+              d={routePath}
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth={px(9)}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={routePath}
+              fill="none"
+              stroke="#0e7c9b"
+              strokeWidth={px(5.2)}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        )}
+
+        {/* Summit peaks */}
+        {visibleLabels.peakLabels.map((pk) => (
+          <g key={pk.id} style={{ pointerEvents: "none" }}>
+            <polygon
+              points={`${pk.x},${-pk.y - px(6)} ${pk.x - px(5.2)},${-pk.y + px(3.5)} ${pk.x + px(5.2)},${-pk.y + px(3.5)}`}
+              fill="#0f1d2a"
+              stroke="#ffffff"
+              strokeWidth={px(1.3)}
+            />
+            <text
+              x={pk.x}
+              y={-pk.y - px(9)}
+              textAnchor="middle"
+              fontSize={px(9.5)}
+              fontWeight={700}
+              fill={base === "sat" ? "#ffffff" : "#0f1d2a"}
+              stroke={base === "sat" ? "#0f1d2a" : "#ffffff"}
+              strokeWidth={px(2.8)}
+              paintOrder="stroke"
+            >
+              {pk.name} · {pk.ele} m
+            </text>
+          </g>
+        ))}
+
+        {/* Piste Pill Labels */}
+        {visibleLabels.pisteLabels.map((lbl) => {
+          const w = px(lbl.name.length * 5.5 + 18);
+          const h = px(16.5);
+          return (
+            <g key={lbl.id} style={{ pointerEvents: "none" }}>
+              <rect
+                x={lbl.x - w / 2}
+                y={-lbl.y - h / 2}
+                width={w}
+                height={h}
+                rx={h / 2}
+                fill={lbl.selected ? "#0f1d2a" : "rgba(255,255,255,0.95)"}
+                stroke={lbl.selected ? "#facc15" : lbl.color}
+                strokeWidth={px(lbl.selected ? 1.8 : 1.1)}
+              />
+              <circle
+                cx={lbl.x - w / 2 + px(7.5)}
+                cy={-lbl.y}
+                r={px(3.2)}
+                fill={lbl.color}
+              />
+              <text
+                x={lbl.x + px(3.5)}
+                y={-lbl.y + px(3.2)}
+                textAnchor="middle"
+                fontSize={px(9.2)}
+                fontWeight={600}
+                fill={lbl.selected ? "#ffffff" : "#0f1d2a"}
+              >
+                {lbl.name}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Lift Technical Badges (TSD6, TCD8/10, TSF4...) */}
+        {visibleLabels.liftLabels.map((lbl) => {
+          const fullText = `${lbl.shortCode} · ${lbl.name}`;
+          const w = px(fullText.length * 5.4 + 14);
+          const h = px(17.5);
+          return (
+            <g key={lbl.id} style={{ pointerEvents: "none" }}>
+              <rect
+                x={lbl.x - w / 2}
+                y={-lbl.y - h / 2}
+                width={w}
+                height={h}
+                rx={px(5)}
+                fill={lbl.selected ? "#eab308" : "#0f1d2a"}
+                stroke="#ffffff"
+                strokeWidth={px(1.3)}
+              />
+              <text
+                x={lbl.x}
+                y={-lbl.y + px(3.3)}
+                textAnchor="middle"
+                fontSize={px(9)}
+                fontWeight={700}
+                fill={lbl.selected ? "#0f1d2a" : "#ffffff"}
+              >
+                {fullText}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Restaurants & Food POIs */}
+        {visibleLabels.foodPois.map((poi) => {
+          const labelW = px(poi.name.length * 5.3 + 14);
+          return (
+            <g key={poi.id}>
+              <circle
+                cx={poi.x}
+                cy={-poi.y}
+                r={px(poi.selected ? 8 : 5.6)}
+                fill="#ea580c"
+                stroke="#ffffff"
+                strokeWidth={px(2)}
+              />
+              <circle cx={poi.x} cy={-poi.y} r={px(2)} fill="#ffffff" />
+              {poi.showLabel && (
+                <g style={{ pointerEvents: "none" }}>
+                  <rect
+                    x={poi.x - labelW / 2}
+                    y={-poi.y - px(24)}
+                    width={labelW}
+                    height={px(15.5)}
+                    rx={px(7.75)}
+                    fill={poi.selected ? "#ea580c" : "rgba(255,247,237,0.96)"}
+                    stroke="#ea580c"
+                    strokeWidth={px(1)}
                   />
-                </g>
-              );
-            })}
-          {routeD && (
-            <path d={routeD} fill="none" stroke={COLORS.sun} strokeWidth={px(6)} strokeLinecap="round" strokeLinejoin="round" />
-          )}
-          {resort.pois.map((poi) => {
-            const p = project(poi.lon, poi.lat);
-            return (
-              <g key={poi.id} data-poi={poi.id} className="cursor-pointer">
-                {poi.kind === "peak" ? (
-                  <path d={`M${p.x} ${p.y + px(7)} L${p.x + px(6)} ${p.y - px(5)} L${p.x - px(6)} ${p.y - px(5)} Z`} fill={COLORS.ink} />
-                ) : (
-                  <circle cx={p.x} cy={p.y} r={px(4)} fill={COLORS.ink} />
-                )}
-                {zoom > 2.2 && (
-                  <text x={p.x + px(8)} y={p.y} fill={COLORS.ink} fontSize={px(11)} fontFamily="Outfit, sans-serif" transform={`translate(${p.x} ${p.y}) scale(1 -1) translate(${-p.x} ${-p.y})`}>
+                  <text
+                    x={poi.x}
+                    y={-poi.y - px(13.2)}
+                    textAnchor="middle"
+                    fontSize={px(8.8)}
+                    fontWeight={600}
+                    fill={poi.selected ? "#ffffff" : "#9a3412"}
+                  >
                     {poi.name}
                   </text>
-                )}
-              </g>
-            );
-          })}
-          {labels.map((item) => {
-            const text = item.seg.kind === "lift" ? item.seg.name : `${diffLabel(item.seg.difficulty)} ${item.seg.name}`;
-            return (
+                </g>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Active Quick Pings on Map */}
+        {pings.map((ping) => {
+          if (ping.lon == null || ping.lat == null) return null;
+          const p = project(ping.lon, ping.lat);
+          const isUrgent = ping.kind === "help";
+          const fill = isUrgent ? "#dc2626" : "#0e7c9b";
+          return (
+            <g key={ping.id}>
+              <circle
+                cx={p.x}
+                cy={-p.y}
+                r={px(13)}
+                fill={fill}
+                fillOpacity={0.35}
+                className="animate-map-pulse"
+              />
+              <circle
+                cx={p.x}
+                cy={-p.y}
+                r={px(11)}
+                fill={fill}
+                stroke="#ffffff"
+                strokeWidth={px(2.2)}
+              />
               <text
-                key={`l-${item.seg.id}`}
-                x={item.mid.x}
-                y={item.mid.y}
-                fill={item.seg.kind === "lift" ? COLORS.ink : pisteStroke(item.seg.difficulty)}
-                stroke={COLORS.wash}
-                strokeWidth={px(3)}
-                paintOrder="stroke"
-                fontSize={px(13)}
-                fontWeight={600}
-                fontFamily="Outfit, sans-serif"
+                x={p.x}
+                y={-p.y + px(4)}
                 textAnchor="middle"
-                dominantBaseline="middle"
-                transform={`rotate(${item.deg} ${item.mid.x} ${item.mid.y}) translate(${item.mid.x} ${item.mid.y}) scale(1 -1) translate(${-item.mid.x} ${-item.mid.y})`}
+                fontSize={px(11)}
+                style={{ pointerEvents: "none" }}
               >
-                {text}
+                {pingEmoji(ping.kind)}
               </text>
-            );
-          })}
-          {buddies.map((buddy) => {
-            const p = project(buddy.lon, buddy.lat);
-            const color = `var(${SKIER_VAR[buddy.colorIndex]})`;
-            return (
-              <g key={buddy.id} data-peer={buddy.id} className="cursor-pointer">
-                <circle cx={p.x} cy={p.y} r={px(8)} fill={COLORS.wash} />
-                <circle cx={p.x} cy={p.y} r={px(5.5)} fill={color} />
-                <text x={p.x + px(12)} y={p.y} fill={COLORS.ink} stroke={COLORS.wash} strokeWidth={px(3)} paintOrder="stroke" fontSize={px(12)} fontWeight={600} fontFamily="Outfit, sans-serif" transform={`translate(${p.x} ${p.y}) scale(1 -1) translate(${-p.x} ${-p.y})`}>
-                  {buddy.name}
+            </g>
+          );
+        })}
+
+        {/* Friends (never deleted after 15s — stale friends show dashed ring & muted opacity) */}
+        {buddies.map((b) => {
+          const p = project(b.lon, b.lat);
+          const color = `var(${SKIER_VAR[b.colorIndex % SKIER_VAR.length]})`;
+          const badgeText = b.stale && b.agoLabel ? `${b.name} · ${b.agoLabel}` : b.name;
+          const bw = px(badgeText.length * 5.4 + 14);
+          return (
+            <g key={b.id} opacity={b.stale ? 0.72 : 1}>
+              {b.stale && (
+                <circle
+                  cx={p.x}
+                  cy={-p.y}
+                  r={px(11.5)}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={px(1.6)}
+                  strokeDasharray={`${px(3)} ${px(2.5)}`}
+                />
+              )}
+              <circle
+                cx={p.x}
+                cy={-p.y}
+                r={px(8)}
+                fill={color}
+                stroke="#ffffff"
+                strokeWidth={px(2.4)}
+              />
+              <text
+                x={p.x}
+                y={-p.y + px(3.2)}
+                textAnchor="middle"
+                fontSize={px(8.5)}
+                fontWeight={700}
+                fill="#ffffff"
+                style={{ pointerEvents: "none" }}
+              >
+                {b.name.slice(0, 1).toUpperCase()}
+              </text>
+              <g style={{ pointerEvents: "none" }}>
+                <rect
+                  x={p.x - bw / 2}
+                  y={-p.y - px(26)}
+                  width={bw}
+                  height={px(16)}
+                  rx={px(8)}
+                  fill="#0f1d2a"
+                  fillOpacity={0.9}
+                  stroke="#ffffff"
+                  strokeWidth={px(1)}
+                />
+                <text
+                  x={p.x}
+                  y={-p.y - px(15)}
+                  textAnchor="middle"
+                  fontSize={px(8.8)}
+                  fontWeight={600}
+                  fill="#ffffff"
+                >
+                  {badgeText}
                 </text>
               </g>
-            );
-          })}
-          {me && (
-            <g>
-              {fix?.accuracy != null && fix.accuracy > 3 && fix.accuracy < 120 && (
-                <circle cx={me.x} cy={me.y} r={fix.accuracy} fill="rgba(46,140,180,0.18)" stroke={COLORS.glacier} strokeWidth={px(1.5)} />
-              )}
-              <circle cx={me.x} cy={me.y} r={px(9)} fill={COLORS.wash} />
-              <circle cx={me.x} cy={me.y} r={px(5.5)} fill={meColor || COLORS.glacier} />
             </g>
-          )}
-        </g>
+          );
+        })}
+
+        {/* User GPS Position */}
+        {mePt && (
+          <g>
+            {meFix?.accuracy != null && meFix.accuracy > 5 && meFix.accuracy < 180 && (
+              <circle
+                cx={mePt.x}
+                cy={-mePt.y}
+                r={meFix.accuracy}
+                fill={meColor || "#0e7c9b"}
+                fillOpacity={0.14}
+                stroke={meColor || "#0e7c9b"}
+                strokeOpacity={0.35}
+                strokeWidth={px(1.2)}
+              />
+            )}
+            <circle
+              cx={mePt.x}
+              cy={-mePt.y}
+              r={px(10.5)}
+              fill="#ffffff"
+              fillOpacity={0.96}
+            />
+            <circle
+              cx={mePt.x}
+              cy={-mePt.y}
+              r={px(6.8)}
+              fill={meColor || "#0e7c9b"}
+            />
+          </g>
+        )}
       </svg>
-      {zoom < 1.25 && <p className="pointer-events-none absolute bottom-8 left-3 text-xs text-ink-soft">Zoome pour lire tous les noms</p>}
-      <p className="pointer-events-none absolute bottom-2 left-3 max-w-[70%] text-[10px] leading-tight text-ink/80">
-        {base === "topo" ? "Relief © OpenStreetMap, OpenTopoMap (CC BY-SA)" : "Satellite Copernicus / EOX (CC BY 4.0) · © OpenStreetMap"}
-      </p>
-      <div className="absolute top-3 right-3 flex flex-col gap-2">
-        <button type="button" className="flex size-11 items-center justify-center rounded-full bg-snow text-ink shadow-sm" onClick={() => setView((v) => ({ ...v, scale: Math.min(Math.max(fitScale.current, 0.02) * 16, v.scale * 1.4) }))} aria-label="Zoomer">
-          <Plus className="size-5" />
-        </button>
-        <button type="button" className="flex size-11 items-center justify-center rounded-full bg-snow text-ink shadow-sm" onClick={() => setView((v) => ({ ...v, scale: Math.max(Math.max(fitScale.current, 0.02) * 0.7, v.scale / 1.4) }))} aria-label="Dézoomer">
-          <Minus className="size-5" />
-        </button>
-        <button type="button" className="flex size-11 items-center justify-center rounded-full bg-snow text-ink shadow-sm" onClick={fitAll} aria-label="Voir tout le domaine">
-          <span className="font-display text-lg leading-none">N</span>
-        </button>
+
+      {/* Right-side Glove-Friendly Floating Map Controls */}
+      <div className="absolute right-3 bottom-24 z-10 flex flex-col gap-2">
         <button
           type="button"
-          className="flex size-11 items-center justify-center rounded-full bg-snow text-[10px] font-semibold tracking-wide text-ink shadow-sm"
-          onClick={() => setBase((current) => (current === "topo" ? "sat" : "topo"))}
-          aria-label={base === "topo" ? "Afficher le satellite" : "Afficher le relief"}
+          onClick={cycleBase}
+          aria-label="Changer le style de carte"
+          className="flex size-11 flex-col items-center justify-center rounded-2xl border border-slate-200/90 bg-white/95 text-slate-900 shadow-md backdrop-blur-md active:scale-95"
         >
-          {base === "topo" ? "SAT" : "TOPO"}
+          <Layers className="size-4 text-[#0e7c9b]" />
+          <span className="mt-0.5 text-[9px] font-bold tracking-wider">{baseLabel}</span>
         </button>
+
+        <button
+          type="button"
+          onClick={onFollowToggle}
+          aria-label={follow ? "Suivi GPS actif" : "Centrer sur ma position"}
+          className={`flex size-11 items-center justify-center rounded-2xl border shadow-md backdrop-blur-md transition active:scale-95 ${
+            follow
+              ? "border-[#0e7c9b] bg-[#0e7c9b] text-white"
+              : gpsActive
+                ? "border-slate-200/90 bg-white/95 text-[#0e7c9b]"
+                : "border-slate-200/90 bg-white/95 text-slate-700"
+          }`}
+        >
+          <LocateFixed className="size-5" />
+        </button>
+
+        <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-md backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => {
+              stopAnim();
+              onUserInteract();
+              setView((v) => ({
+                ...v,
+                scale: Math.min(Math.max(fitScale.current, 0.02) * 16, v.scale * 1.45),
+              }));
+            }}
+            aria-label="Zoomer"
+            className="flex size-11 items-center justify-center border-b border-slate-200/80 text-slate-900 active:bg-slate-100"
+          >
+            <Plus className="size-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              stopAnim();
+              onUserInteract();
+              setView((v) => ({
+                ...v,
+                scale: Math.max(Math.max(fitScale.current, 0.02) * 0.65, v.scale / 1.45),
+              }));
+            }}
+            aria-label="Dézoomer"
+            className="flex size-11 items-center justify-center border-b border-slate-200/80 text-slate-900 active:bg-slate-100"
+          >
+            <Minus className="size-5" />
+          </button>
+          <button
+            type="button"
+            onClick={fitAll}
+            aria-label="Voir tout le domaine"
+            className="flex size-11 items-center justify-center text-slate-900 active:bg-slate-100"
+          >
+            <Compass className="size-5" />
+          </button>
+        </div>
       </div>
+
+      {/* Attribution */}
+      <p className="pointer-events-none absolute bottom-[74px] left-3 z-10 rounded-md bg-white/75 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 backdrop-blur-sm">
+        {base === "sat"
+          ? "Satellite Copernicus / EOX · © OpenStreetMap"
+          : "Plan Ski · Relief © OpenTopoMap, © OpenStreetMap"}
+      </p>
     </div>
   );
 }
