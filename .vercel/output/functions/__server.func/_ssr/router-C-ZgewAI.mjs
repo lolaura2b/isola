@@ -2,7 +2,7 @@ import { o as __toESM } from "../_runtime.mjs";
 import { Wt as require_react, _ as createRootRoute, d as HeadContent, g as createFileRoute, h as lazyRouteComponent, m as Outlet, p as createRouter, u as Scripts, v as useRouter, y as require_jsx_runtime } from "../_libs/@tanstack/react-router+[...].mjs";
 import { a as TriangleAlert } from "../_libs/lucide-react.mjs";
 import { a as number, c as union, i as literal, l as unknown, n as _enum, o as object, r as discriminatedUnion, s as string, t as number$1 } from "../_libs/zod.mjs";
-// node_modules/.nitro/vite/services/ssr/assets/router-BPjLWAaQ.js
+// node_modules/.nitro/vite/services/ssr/assets/router-C-ZgewAI.js
 var import_jsx_runtime = require_jsx_runtime();
 var import_react = /* @__PURE__ */ __toESM(require_react());
 var __defProp = Object.defineProperty;
@@ -511,7 +511,7 @@ function PreviewHostBridge() {
 	}, [router]);
 	return null;
 }
-var styles_default = "/assets/styles-DK91CqDj.css";
+var styles_default = "/assets/styles-DlIVsRS5.css";
 var APP_NAME = "Isola Piste";
 var Route$3 = createRootRoute({
 	head: () => ({
@@ -524,11 +524,11 @@ var Route$3 = createRootRoute({
 			{ title: APP_NAME },
 			{
 				name: "description",
-				content: "Plan d'Isola 2000 en temps réel : piste, remontée, vitesse et groupe."
+				content: "Plan d'Isola 2000 en temps réel : piste, remontée, itinéraires et groupe."
 			},
 			{
 				name: "theme-color",
-				content: "#0b1520"
+				content: "#0B1F3A"
 			}
 		],
 		links: [
@@ -536,6 +536,14 @@ var Route$3 = createRootRoute({
 				rel: "icon",
 				type: "image/svg+xml",
 				href: "/favicon.svg"
+			},
+			{
+				rel: "apple-touch-icon",
+				href: "/apple-touch-icon.png"
+			},
+			{
+				rel: "manifest",
+				href: "/manifest.json"
 			},
 			{
 				rel: "preconnect",
@@ -553,14 +561,6 @@ var Route$3 = createRootRoute({
 			{
 				rel: "stylesheet",
 				href: styles_default
-			},
-			{
-				rel: "manifest",
-				href: "/__grok/manifest.webmanifest"
-			},
-			{
-				rel: "apple-touch-icon",
-				href: "/__grok/icon-180.png"
 			}
 		]
 	}),
@@ -574,7 +574,7 @@ var Route$3 = createRootRoute({
 		] })]
 	})
 });
-var $$splitComponentImporter = () => import("./routes-DxTwi6u_.mjs");
+var $$splitComponentImporter = () => import("./routes-Bu5bItUe.mjs");
 var Route$2 = createFileRoute("/")({ component: lazyRouteComponent($$splitComponentImporter, "component") });
 /**
 * WebRTC signaling over the app database (Neon deployed, PGLite in preview).
@@ -660,7 +660,7 @@ function json$1(body, status = 200) {
 	});
 }
 async function sqlClient() {
-	const { getSql } = await import("./db-BvSZTbFC.mjs");
+	const { getSql } = await import("./db-JwhNWwCr.mjs");
 	return getSql();
 }
 async function handleGet(url) {

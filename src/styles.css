@@ -3,26 +3,26 @@
 @theme {
   --font-sans: "Outfit", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-display: "Barlow Condensed", "Outfit", ui-sans-serif, sans-serif;
-  --color-night: #0b1520;
-  --color-night-2: #132334;
-  --color-ink: #0f1d2a;
-  --color-ink-soft: #4a5e70;
-  --color-snow: #f8fafc;
+  --color-night: #0b1f3a;
+  --color-night-2: #132d52;
+  --color-ink: #0b1f3a;
+  --color-ink-soft: #475b74;
+  --color-snow: #f4f8fc;
   --color-paper: #ffffff;
-  --color-glacier: #0e7c9b;
-  --color-glacier-soft: #e0f4f9;
+  --color-glacier: #0ea5e9;
+  --color-glacier-soft: #e0f2fe;
   --color-sun: #eab308;
-  --color-amber: #ea580c;
-  --color-muted: #7c8fa1;
-  --color-line: #dde6ee;
+  --color-amber: #ff5a1f;
+  --color-muted: #64748b;
+  --color-line: #d9e5f2;
   --color-piste-green: #16a34a;
   --color-piste-blue: #1d6fbf;
   --color-piste-red: #dc2626;
   --color-piste-black: #0f172a;
   --color-piste-freeride: #d97706;
   --color-piste-park: #7c3aed;
-  --color-skier-copper: #e07a14;
-  --color-skier-glacier: #0e7c9b;
+  --color-skier-copper: #ff5a1f;
+  --color-skier-glacier: #0ea5e9;
   --color-skier-pine: #16a34a;
   --color-skier-red: #dc2626;
   --color-skier-indigo: #3b4cca;
@@ -41,7 +41,7 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    background: #edf4f8;
+    background: #eef5fb;
     color: var(--color-ink);
     font-family: var(--font-sans);
     overscroll-behavior: none;

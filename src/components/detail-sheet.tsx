@@ -1,7 +1,11 @@
+import { useEffect, useRef, useState } from "react";
 import {
-  ArrowDownRight,
-  ArrowUpRight,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Compass,
+  Flag,
   Gauge,
   MapPin,
   Mountain,
@@ -9,204 +13,353 @@ import {
   Ruler,
   Send,
   Users,
-  Utensils,
   X,
 } from "lucide-react";
 import { formatKm } from "@/lib/geo";
 import { formatRideDuration, liftSpecFor } from "@/lib/lift-specs";
-import { isFoodPoi, servedPistesOfLift } from "@/lib/domain-helpers";
+import {
+  allSegmentIdsForItem,
+  isFoodPoi,
+  servedPistesOfLift,
+} from "@/lib/domain-helpers";
 import type { CatalogItem } from "@/lib/network";
 import { diffBarClass, diffLabel, liftLabel, poiLabel } from "@/lib/ski";
+
+export type DetailSnapState = "collapsed" | "peek" | "expanded";
 
 export function DetailSheet({
   item,
   inSession,
   onClose,
   onRouteTo,
+  onStartFrom,
   onSelectItem,
   onPingHere,
+  onSnapChange,
 }: {
   item: CatalogItem;
   inSession: boolean;
   onClose: () => void;
   onRouteTo: (item: CatalogItem) => void;
+  onStartFrom?: (item: CatalogItem) => void;
   onSelectItem: (item: CatalogItem) => void;
   onPingHere?: (item: CatalogItem) => void;
+  onSnapChange?: (snap: DetailSnapState) => void;
 }) {
-  const isLift = item.kind === "lift";
-  const isPiste = item.kind === "piste";
-  const isFood = isFoodPoi(item);
-  const spec = isLift ? liftSpecFor(item.segIds) : null;
-  const servedPistes = isLift ? servedPistesOfLift(item.segIds) : [];
+  const [snap, setSnap] = useState<DetailSnapState>("peek");
+  const [dragDeltaY, setDragDeltaY] = useState(0);
+  const dragStartY = useRef<number | null>(null);
+  const didDrag = useRef(false);
 
+  // Reset to compact peek whenever a new item is selected so the map stays ~62% visible
+  useEffect(() => {
+    setSnap("peek");
+    setDragDeltaY(0);
+    onSnapChange?.("peek");
+  }, [item.id, onSnapChange]);
+
+  const updateSnap = (next: DetailSnapState) => {
+    setSnap(next);
+    onSnapChange?.(next);
+  };
+
+  const allSegIds = allSegmentIdsForItem(item);
+  const spec = item.kind === "lift" ? liftSpecFor(allSegIds) : null;
+  const served = item.kind === "lift" ? servedPistesOfLift(allSegIds) : [];
   const verticalM =
-    spec?.verticalM ?? (item.top > item.base ? Math.round(item.top - item.base) : null);
+    spec?.verticalM ??
+    (item.top > item.base ? Math.round(item.top - item.base) : null);
+  const lengthM = spec?.lengthM ?? (item.lengthM > 0 ? Math.round(item.lengthM) : null);
   const baseEle = spec?.baseEleM ?? (item.base > 0 ? Math.round(item.base) : null);
   const topEle = spec?.topEleM ?? (item.top > 0 ? Math.round(item.top) : null);
-  const lengthM = spec?.lengthM ?? (item.lengthM > 0 ? Math.round(item.lengthM) : null);
+  const isFood = isFoodPoi(item);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Don't hijack taps on buttons inside the header
+    if ((e.target as HTMLElement).closest("button")) return;
+    dragStartY.current = e.clientY;
+    didDrag.current = false;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragStartY.current === null) return;
+    const dy = e.clientY - dragStartY.current;
+    if (Math.abs(dy) > 6) didDrag.current = true;
+    setDragDeltaY(Math.max(-220, Math.min(220, dy)));
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragStartY.current === null) return;
+    const dy = e.clientY - dragStartY.current;
+    dragStartY.current = null;
+    setDragDeltaY(0);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (dy < -38) {
+      // Swipe up
+      updateSnap(snap === "collapsed" ? "peek" : "expanded");
+    } else if (dy > 38) {
+      // Swipe down
+      updateSnap(snap === "expanded" ? "peek" : "collapsed");
+    } else if (!didDrag.current) {
+      // Tap on handle area toggles between peek & expanded (or collapsed -> peek)
+      updateSnap(snap === "expanded" ? "peek" : snap === "collapsed" ? "peek" : "expanded");
+    }
+  };
+
+  const cycleSnap = () => {
+    updateSnap(snap === "expanded" ? "peek" : snap === "collapsed" ? "peek" : "expanded");
+  };
+
+  const heightClass =
+    snap === "collapsed"
+      ? "max-h-[76px]"
+      : snap === "peek"
+        ? "max-h-[37dvh]"
+        : "max-h-[82dvh]";
 
   return (
-    <div className="pointer-events-auto mx-auto w-full max-w-lg rounded-t-3xl border-t border-slate-200/90 bg-white/98 px-4 pt-3 pb-5 text-slate-900 shadow-2xl backdrop-blur-md">
-      <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
+    <div
+      style={{
+        transform: dragDeltaY !== 0 ? `translateY(${Math.round(dragDeltaY * 0.25)}px)` : undefined,
+      }}
+      className={`pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${heightClass}`}
+    >
+      {/* Draggable Handle + Compact Header */}
+      <div
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        style={{ touchAction: "none" }}
+        className="shrink-0 cursor-grab select-none px-4 pt-2.5 pb-2 active:cursor-grabbing"
+      >
+        <div className="mx-auto mb-2 h-1.5 w-11 rounded-full bg-[#cbd9e8]" />
 
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-            {isLift && (
-              <>
-                <span className="inline-flex items-center rounded-lg bg-[#0f1d2a] px-2 py-0.5 text-xs font-bold tracking-wide text-white">
-                  {spec?.shortCode ?? "RM"}
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.kind === "piste" && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white ${diffBarClass(item.difficulty)}`}
+                >
+                  {diffLabel(item.difficulty)}
                 </span>
-                <span className="text-xs font-medium text-slate-600">
-                  {spec?.typeLabel ?? liftLabel(item.aerialway)}
-                  {spec?.seatsLabel ? ` · ${spec.seatsLabel}` : ""}
+              )}
+              {item.kind === "lift" && (
+                <span className="inline-flex items-center rounded-full bg-[#0b1f3a] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  {spec?.shortCode ?? liftLabel(item.aerialway)}
                 </span>
-              </>
-            )}
-            {isPiste && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-800">
-                <span className={`size-2.5 rounded-full ${diffBarClass(item.difficulty)}`} />
-                Piste {diffLabel(item.difficulty).toLowerCase()}
-              </span>
-            )}
-            {item.kind === "poi" && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                  isFood ? "bg-orange-100 text-orange-800" : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                {isFood ? <Utensils className="size-3" /> : <Mountain className="size-3" />}
-                {poiLabel(item.poiKind)}
-              </span>
-            )}
-            {spec?.sector && (
-              <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#0e7c9b]">
-                {spec.sector}
-              </span>
-            )}
+              )}
+              {item.kind === "poi" && (
+                <span className="inline-flex items-center rounded-full bg-[#fff1eb] px-2.5 py-0.5 text-[11px] font-bold text-[#ff5a1f]">
+                  {poiLabel(item.poiKind)}
+                </span>
+              )}
+              {spec?.sector && (
+                <span className="rounded-full bg-[#e0f2fe] px-2 py-0.5 text-[11px] font-semibold text-[#0369a1]">
+                  {spec.sector}
+                </span>
+              )}
+              {allSegIds.length > 1 && (
+                <span className="rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[10px] font-semibold text-[#475b74]">
+                  {allSegIds.length} tronçons
+                </span>
+              )}
+            </div>
+
+            <div className="mt-1 flex items-baseline gap-2">
+              <h2 className="truncate font-display text-xl font-bold tracking-tight text-[#0b1f3a]">
+                {item.name}
+              </h2>
+              {snap !== "expanded" && (verticalM != null || lengthM != null) && (
+                <span className="shrink-0 text-xs font-semibold text-[#475b74]">
+                  {[
+                    verticalM != null ? `${verticalM} m D+` : null,
+                    lengthM != null ? formatKm(lengthM) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )}
+            </div>
           </div>
-          <h2 className="truncate font-display text-2xl font-bold tracking-tight text-slate-950">
-            {item.name}
-          </h2>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={cycleSnap}
+              aria-label={snap === "expanded" ? "Réduire la fiche" : "Agrandir la fiche"}
+              className="flex size-8 items-center justify-center rounded-full bg-[#f4f8fc] text-[#0b1f3a] transition hover:bg-[#e0f2fe] active:scale-95"
+            >
+              {snap === "expanded" ? (
+                <ChevronDown className="size-4" />
+              ) : (
+                <ChevronUp className="size-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fermer la fiche"
+              className="flex size-8 items-center justify-center rounded-full bg-[#f4f8fc] text-[#475b74] transition hover:bg-slate-200 active:scale-95"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
         </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer la fiche"
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:bg-slate-200"
-        >
-          <X className="size-5" />
-        </button>
       </div>
 
-      {/* Stat Grid */}
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {verticalM != null && verticalM > 0 && (
-          <StatChip
-            icon={isLift ? <ArrowUpRight className="size-3.5 text-[#0e7c9b]" /> : <ArrowDownRight className="size-3.5 text-[#0e7c9b]" />}
-            label="Dénivelé"
-            value={`${verticalM} m`}
-          />
-        )}
-        {baseEle != null && topEle != null && topEle !== baseEle && (
-          <StatChip
-            icon={<Mountain className="size-3.5 text-slate-500" />}
-            label={isLift ? "Départ → Arrivée" : "Altitudes"}
-            value={`${baseEle} → ${topEle} m`}
-          />
-        )}
-        {item.kind === "poi" && item.top > 0 && (
-          <StatChip
-            icon={<Mountain className="size-3.5 text-slate-500" />}
-            label="Altitude"
-            value={`${Math.round(item.top)} m`}
-          />
-        )}
-        {spec?.speedMps != null && (
-          <StatChip
-            icon={<Gauge className="size-3.5 text-amber-600" />}
-            label="Vitesse"
-            value={`${spec.speedMps.toString().replace(".", ",")} m/s`}
-          />
-        )}
-        {spec?.durationSec != null && (
-          <StatChip
-            icon={<Clock className="size-3.5 text-slate-500" />}
-            label="Durée"
-            value={formatRideDuration(spec.durationSec)}
-          />
-        )}
-        {spec?.capacityPerHour != null && (
-          <StatChip
-            icon={<Users className="size-3.5 text-slate-500" />}
-            label="Débit"
-            value={`${spec.capacityPerHour.toLocaleString("fr-FR")} p/h`}
-          />
-        )}
-        {lengthM != null && lengthM > 0 && (
-          <StatChip
-            icon={<Ruler className="size-3.5 text-slate-500" />}
-            label="Longueur"
-            value={formatKm(lengthM)}
-          />
-        )}
-      </div>
+      {/* Body (hidden when collapsed to slim pill) */}
+      {snap !== "collapsed" && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          {/* Primary Action Buttons right in peek mode so user can act immediately */}
+          <div className="mt-1 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onRouteTo(item)}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-[#0b1f3a] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-[0.98]"
+            >
+              <Navigation className="size-3.5 text-[#38bdf8]" />
+              Itinéraire vers ici
+            </button>
 
-      {/* Manufacturer / Year footnote for lifts */}
-      {isLift && (spec?.manufacturer || spec?.year) && (
-        <p className="mt-2.5 text-[11px] text-slate-500">
-          {[spec.manufacturer, spec.year ? `mise en service ${spec.year}` : null]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      )}
-
-      {/* Served Pistes (clickable to zoom directly to that piste!) */}
-      {isLift && servedPistes.length > 0 && (
-        <div className="mt-3.5 border-t border-slate-100 pt-3">
-          <p className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-            Pistes directes desservies ({servedPistes.length})
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {servedPistes.map(({ item: piste }) => (
+            {onStartFrom && (
               <button
-                key={piste.id}
                 type="button"
-                onClick={() => onSelectItem(piste)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-[#0e7c9b] hover:bg-sky-50 active:scale-95"
+                onClick={() => onStartFrom(item)}
+                className="flex items-center justify-center gap-1.5 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-3 py-2.5 text-xs font-bold text-[#0369a1] transition active:scale-[0.98]"
               >
-                <span className={`size-2 rounded-full ${diffBarClass(piste.difficulty)}`} />
-                {piste.name}
+                <Flag className="size-3.5" />
+                Partir d&apos;ici
               </button>
-            ))}
+            )}
+
+            {inSession && onPingHere && (isFood || item.kind === "poi") && (
+              <button
+                type="button"
+                onClick={() => onPingHere(item)}
+                className="flex items-center justify-center gap-1.5 rounded-2xl border border-[#ff5a1f]/30 bg-[#fff1eb] px-3 py-2.5 text-xs font-bold text-[#ff5a1f] transition active:scale-[0.98]"
+              >
+                {isFood ? <MapPin className="size-3.5" /> : <Send className="size-3.5" />}
+                Pinger
+              </button>
+            )}
           </div>
+
+          {/* Hint bar in peek mode to expand full specs */}
+          {snap === "peek" && (
+            <button
+              type="button"
+              onClick={() => updateSnap("expanded")}
+              className="mt-2.5 flex w-full items-center justify-center gap-1 rounded-xl bg-[#f4f8fc] py-1.5 text-[11px] font-semibold text-[#475b74] transition hover:bg-[#e0f2fe] hover:text-[#0369a1]"
+            >
+              <ChevronUp className="size-3.5" />
+              Glisser vers le haut pour les infos détaillées
+              {served.length > 0 ? ` et ${served.length} pistes desservies` : ""}
+            </button>
+          )}
+
+          {/* Full Technical Specs & Served Pistes (visible when expanded, or scrollable) */}
+          {snap === "expanded" && (
+            <div className="mt-3 space-y-3">
+              {spec && (
+                <p className="text-xs font-medium text-[#475b74]">
+                  {spec.typeLabel}
+                  {spec.seatsLabel ? ` · ${spec.seatsLabel}` : ""}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {verticalM != null && (
+                  <StatChip
+                    icon={<ArrowUpDown className="size-3.5 text-[#0ea5e9]" />}
+                    label="Dénivelé"
+                    value={`${verticalM} m`}
+                  />
+                )}
+                {baseEle != null && topEle != null && topEle > baseEle ? (
+                  <StatChip
+                    icon={<Mountain className="size-3.5 text-[#0ea5e9]" />}
+                    label="Altitudes"
+                    value={`${baseEle} → ${topEle} m`}
+                  />
+                ) : baseEle != null ? (
+                  <StatChip
+                    icon={<Mountain className="size-3.5 text-[#0ea5e9]" />}
+                    label="Altitude"
+                    value={`${baseEle} m`}
+                  />
+                ) : null}
+                {lengthM != null && (
+                  <StatChip
+                    icon={<Ruler className="size-3.5 text-[#0ea5e9]" />}
+                    label="Longueur"
+                    value={formatKm(lengthM)}
+                  />
+                )}
+                {spec?.durationSec != null && (
+                  <StatChip
+                    icon={<Clock className="size-3.5 text-[#0ea5e9]" />}
+                    label="Montée"
+                    value={formatRideDuration(spec.durationSec)}
+                  />
+                )}
+                {spec?.speedMps != null && (
+                  <StatChip
+                    icon={<Gauge className="size-3.5 text-[#0ea5e9]" />}
+                    label="Vitesse"
+                    value={`${spec.speedMps.toFixed(1).replace(".", ",")} m/s`}
+                  />
+                )}
+                {spec?.capacityPerHour != null && (
+                  <StatChip
+                    icon={<Users className="size-3.5 text-[#0ea5e9]" />}
+                    label="Débit"
+                    value={`${spec.capacityPerHour.toLocaleString("fr-FR")} p/h`}
+                  />
+                )}
+              </div>
+
+              {spec && (spec.manufacturer || spec.year) && (
+                <div className="flex items-center justify-between text-[11px] text-[#64748b]">
+                  <span>
+                    {[spec.manufacturer, spec.year ? `Mis en service ${spec.year}` : null]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                  <span className="text-[#94a3b8]">Fiche {spec.source}</span>
+                </div>
+              )}
+
+              {served.length > 0 && (
+                <div>
+                  <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]">
+                    <Compass className="size-3.5 text-[#0ea5e9]" />
+                    <span>Pistes desservies ({served.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {served.map(({ item: piste }) => (
+                      <button
+                        key={piste.id}
+                        type="button"
+                        onClick={() => onSelectItem(piste)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#d9e5f2] bg-[#f4f8fc] px-2.5 py-1 text-xs font-semibold text-[#0b1f3a] transition hover:border-[#0ea5e9] hover:bg-[#e0f2fe] active:scale-95"
+                      >
+                        <span className={`size-2 rounded-full ${diffBarClass(piste.difficulty)}`} />
+                        {piste.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
-
-      {/* Action Buttons */}
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          onClick={() => onRouteTo(item)}
-          className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98]"
-        >
-          <Navigation className="size-4" />
-          Itinéraire vers ici
-        </button>
-
-        {inSession && onPingHere && (isFood || item.kind === "poi") && (
-          <button
-            type="button"
-            onClick={() => onPingHere(item)}
-            className="flex items-center justify-center gap-1.5 rounded-2xl border border-orange-200 bg-orange-50 px-3.5 py-3 text-sm font-semibold text-orange-800 active:scale-[0.98]"
-          >
-            {isFood ? <MapPin className="size-4" /> : <Send className="size-4" />}
-            Pinger ici
-          </button>
-        )}
-      </div>
     </div>
   );
 }
@@ -221,12 +374,12 @@ function StatChip({
   value: string;
 }) {
   return (
-    <div className="rounded-2xl border border-slate-100 bg-slate-50/90 px-3 py-2">
-      <div className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+    <div className="rounded-2xl border border-[#d9e5f2] bg-[#f4f8fc] px-3 py-2">
+      <div className="flex items-center gap-1 text-[11px] font-medium text-[#64748b]">
         {icon}
         <span className="truncate">{label}</span>
       </div>
-      <div className="mt-0.5 text-sm font-bold text-slate-900">{value}</div>
+      <div className="mt-0.5 text-sm font-bold text-[#0b1f3a]">{value}</div>
     </div>
   );
 }

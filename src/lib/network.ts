@@ -1,9 +1,12 @@
 import resortFile from "../data/resort.json" with { type: "json" };
 import { project, unproject } from "./geo.ts";
+import { LIFT_SPECS } from "./lift-specs.ts";
 
 export type Difficulty = "novice" | "easy" | "intermediate" | "advanced" | "freeride" | "park";
 export type Kind = "piste" | "lift" | "link";
 export type Dir = "forward" | "reverse" | "both";
+export type SkierLevel = "all" | "no_black" | "easy";
+export type RouteOptions = { level?: SkierLevel; maxStartDist?: number; maxGoalDist?: number };
 
 export type Segment = {
   id: string;
@@ -107,8 +110,23 @@ type Edge = {
 const byId = new Map<string, Segment>();
 for (const seg of resort.segments) byId.set(seg.id, seg);
 
+export function isSegmentAllowedForLevel(seg: Segment, level: SkierLevel): boolean {
+  if (level === "all" || seg.kind !== "piste") return true;
+  if (level === "no_black") {
+    return seg.difficulty !== "advanced" && seg.difficulty !== "freeride";
+  }
+  // level === "easy": Vertes & Bleues uniquement
+  return seg.difficulty === "novice" || seg.difficulty === "easy";
+}
+
+export function effectiveSpeedMps(seg: Segment) {
+  return speedMps(seg);
+}
+
 function speedMps(seg: Segment) {
   if (seg.kind === "lift") {
+    const verified = LIFT_SPECS[seg.id]?.speedMps;
+    if (verified != null && verified > 0) return verified;
     if (seg.aerialway === "magic_carpet") return 0.8;
     if (seg.aerialway === "platter" || seg.aerialway === "drag_lift" || seg.aerialway === "t-bar") return 2.2;
     if (seg.aerialway === "chair_lift") return 2.6;
@@ -498,13 +516,24 @@ export function arrivalOf(item: CatalogItem): { lon: number; lat: number; label:
   return { lon: c?.[0] ?? item.lon, lat: c?.[1] ?? item.lat, label: `Haut de ${item.name}` };
 }
 
+export function departureOf(item: CatalogItem): { lon: number; lat: number; label: string } {
+  if (item.kind === "poi") return { lon: item.lon, lat: item.lat, label: item.name };
+  if (item.kind === "lift") {
+    const c = extremeCoord(item.segIds, false);
+    return { lon: c?.[0] ?? item.lon, lat: c?.[1] ?? item.lat, label: `Départ ${item.name}` };
+  }
+  const c = extremeCoord(item.segIds, true);
+  return { lon: c?.[0] ?? item.lon, lat: c?.[1] ?? item.lat, label: `Haut de ${item.name}` };
+}
+
 type Snap = { prep: Prep; dist: number; along: number; lon: number; lat: number };
 
-function snap(lon: number, lat: number, maxDist: number): Snap | null {
+function snap(lon: number, lat: number, maxDist: number, level: SkierLevel = "all"): Snap | null {
   const { preps } = graph();
   let best: Snap | null = null;
   for (const prep of preps) {
     if (prep.pts.length < 2) continue;
+    if (!isSegmentAllowedForLevel(prep.seg, level)) continue;
     const hit = projectOn(prep.pts, lon, lat);
     if (hit.dist > maxDist) continue;
     if (!best || hit.dist < best.dist) {
@@ -534,6 +563,7 @@ function dijkstra(
   src: string,
   dst: string,
   penalty: (edge: Edge) => number,
+  level: SkierLevel = "all",
 ): PathEdge[] | null {
   if (src === dst) return [];
   const dist = new Map<string, number>([[src, 0]]);
@@ -556,6 +586,8 @@ function dijkstra(
     if (best === dst) break;
     used.add(best);
     for (const edge of adj.get(best) ?? []) {
+      const seg = byId.get(edge.segId);
+      if (seg && !isSegmentAllowedForLevel(seg, level)) continue;
       const nd = bestD + edge.seconds * penalty(edge);
       if (nd < (dist.get(edge.to) ?? Infinity)) {
         dist.set(edge.to, nd);
@@ -615,11 +647,42 @@ function signature(steps: RouteStep[]) {
     .join(">");
 }
 
-export function planRoute(fromLon: number, fromLat: number, toLon: number, toLat: number): RoutePlan {
-  const start = snap(fromLon, fromLat, 110);
-  const goal = snap(toLon, toLat, 460);
-  if (!start) return { ok: false, reason: "Rapproche-toi des pistes pour calculer un itinéraire." };
-  if (!goal) return { ok: false, reason: "Ce point n'est pas relié au domaine balisé." };
+export function planRoute(
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  options?: RouteOptions,
+): RoutePlan {
+  const level: SkierLevel = options?.level ?? "all";
+  const maxStartDist = options?.maxStartDist ?? 460;
+  const maxGoalDist = options?.maxGoalDist ?? 460;
+  const start = snap(fromLon, fromLat, maxStartDist, level);
+  const goal = snap(toLon, toLat, maxGoalDist, level);
+  if (!start) {
+    if (level !== "all" && snap(fromLon, fromLat, maxStartDist, "all")) {
+      return {
+        ok: false,
+        reason:
+          level === "easy"
+            ? "Aucune piste verte ou bleue près du départ. Essaie « Sans noires » ou « Tous niveaux »."
+            : "Aucune piste autorisée près du départ pour ce niveau.",
+      };
+    }
+    return { ok: false, reason: "Rapproche-toi des pistes pour calculer un itinéraire." };
+  }
+  if (!goal) {
+    if (level !== "all" && snap(toLon, toLat, maxGoalDist, "all")) {
+      return {
+        ok: false,
+        reason:
+          level === "easy"
+            ? "Cette destination n'est pas accessible en vertes et bleues uniquement."
+            : "Cette destination n'est pas accessible sans piste noire.",
+      };
+    }
+    return { ok: false, reason: "Ce point n'est pas relié au domaine balisé." };
+  }
 
   const { adj } = graph();
   const added: string[] = [];
@@ -715,9 +778,15 @@ export function planRoute(fromLon: number, fromLat: number, toLon: number, toLat
     if (src === dst) {
       return { ok: true, steps: [], distanceM: 0, seconds: 0, line: [], alt: null };
     }
-    const primaryEdges = dijkstra(adj, src, dst, () => 1);
+    const primaryEdges = dijkstra(adj, src, dst, () => 1, level);
     if (!primaryEdges) {
-      return { ok: false, reason: "Pas de descente balisée jusqu'à ce point. Il faut peut-être changer de versant." };
+      const reason =
+        level === "easy"
+          ? "Aucun itinéraire en vertes & bleues vers cette destination. Essaie « Sans noires » ou « Tous niveaux »."
+          : level === "no_black"
+            ? "Aucun itinéraire sans piste noire vers cette destination. Essaie « Tous niveaux »."
+            : "Pas de descente balisée jusqu'à ce point. Il faut peut-être changer de versant.";
+      return { ok: false, reason };
     }
     const primary = collapse(primaryEdges);
     if (primary.distanceM < 35) {
@@ -728,7 +797,7 @@ export function planRoute(fromLon: number, fromLat: number, toLon: number, toLat
     );
     let alt: RouteLeg | null = null;
     if (usedLifts.size > 0) {
-      const altEdges = dijkstra(adj, src, dst, (e) => (usedLifts.has(e.segId) ? 6 : 1));
+      const altEdges = dijkstra(adj, src, dst, (e) => (usedLifts.has(e.segId) ? 6 : 1), level);
       if (altEdges) {
         const folded = collapse(altEdges);
         if (signature(folded.steps) !== signature(primary.steps) && folded.steps.length > 0) {

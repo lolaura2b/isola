@@ -46,6 +46,7 @@ export function FriendsSheet({
   onSendPing,
   onSendMessage,
   onLocateMember,
+  onSelectFriend,
   onLocatePing,
   onChatOpenChange,
   onClose,
@@ -69,6 +70,7 @@ export function FriendsSheet({
   onSendPing: (kind: QuickPingKind, label: string) => Promise<boolean>;
   onSendMessage: (body: string) => Promise<boolean>;
   onLocateMember: (member: SessionMember) => void;
+  onSelectFriend?: (member: SessionMember) => void;
   onLocatePing: (ping: SessionPing) => void;
   onChatOpenChange: (open: boolean) => void;
   onClose: () => void;
@@ -166,7 +168,7 @@ export function FriendsSheet({
         <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <div className="flex size-9 items-center justify-center rounded-2xl bg-[#0e7c9b]/12 text-[#0e7c9b]">
+            <div className="flex size-9 items-center justify-center rounded-2xl bg-[#0ea5e9]/12 text-[#0ea5e9]">
               <Users className="size-5" />
             </div>
             <div>
@@ -212,7 +214,7 @@ export function FriendsSheet({
                 onChange={(e) => setName(e.target.value)}
                 maxLength={22}
                 placeholder="Ex : Jean-Romain"
-                className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm font-medium text-slate-900 outline-none focus:border-[#0e7c9b] focus:bg-white"
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm font-medium text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
               />
             </div>
 
@@ -220,7 +222,7 @@ export function FriendsSheet({
               type="button"
               disabled={busy}
               onClick={() => void onCreate(name || "Skieur")}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] px-4 py-3.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] px-4 py-3.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-50"
             >
               <Radio className="size-4 text-emerald-400" />
               {busy ? "Création…" : "Créer une nouvelle session"}
@@ -245,12 +247,12 @@ export function FriendsSheet({
                 onChange={(e) => setJoinCode(normalizeCode(e.target.value))}
                 placeholder="CODE"
                 maxLength={4}
-                className="w-32 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-center font-display text-lg font-bold tracking-[0.22em] text-slate-950 uppercase outline-none focus:border-[#0e7c9b] focus:bg-white"
+                className="w-32 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-center font-display text-lg font-bold tracking-[0.22em] text-slate-950 uppercase outline-none focus:border-[#0ea5e9] focus:bg-white"
               />
               <button
                 type="submit"
                 disabled={busy || joinCode.length !== 4}
-                className="flex-1 rounded-2xl bg-[#0e7c9b] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-40"
+                className="flex-1 rounded-2xl bg-[#0ea5e9] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-40"
               >
                 Rejoindre
               </button>
@@ -278,7 +280,7 @@ export function FriendsSheet({
                   <button
                     type="button"
                     onClick={() => void handleShareInvite()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0e7c9b] px-3 py-2 text-xs font-semibold text-white active:scale-95"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0ea5e9] px-3 py-2 text-xs font-semibold text-white active:scale-95"
                   >
                     <Share2 className="size-3.5" />
                     Inviter
@@ -297,7 +299,7 @@ export function FriendsSheet({
                     aria-label="Afficher le QR code"
                     className={`flex size-9 items-center justify-center rounded-xl border active:scale-95 ${
                       showQr
-                        ? "border-[#0f1d2a] bg-[#0f1d2a] text-white"
+                        ? "border-[#0b1f3a] bg-[#0b1f3a] text-white"
                         : "border-slate-200 bg-white text-slate-700"
                     }`}
                   >
@@ -381,7 +383,7 @@ export function FriendsSheet({
                         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
                           p.urgent
                             ? "border-red-200 bg-red-50 text-red-700"
-                            : "border-slate-200 bg-white text-slate-800 hover:border-[#0e7c9b]"
+                            : "border-slate-200 bg-white text-slate-800 hover:border-[#0ea5e9]"
                         }`}
                       >
                         <span>{p.emoji}</span>
@@ -446,9 +448,14 @@ export function FriendsSheet({
                         >
                           <button
                             type="button"
-                            disabled={!hasPos}
-                            onClick={() => hasPos && onLocateMember(m)}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-75"
+                            onClick={() => {
+                              if (!isMe && onSelectFriend) {
+                                onSelectFriend(m);
+                              } else if (hasPos) {
+                                onLocateMember(m);
+                              }
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                           >
                             <span
                               className={`flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ${
@@ -544,7 +551,7 @@ export function FriendsSheet({
                           <div
                             className={`max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${
                               isMe
-                                ? "rounded-br-sm bg-[#0f1d2a] text-white"
+                                ? "rounded-br-sm bg-[#0b1f3a] text-white"
                                 : "rounded-bl-sm border border-slate-200 bg-white text-slate-900"
                             }`}
                           >
@@ -564,13 +571,13 @@ export function FriendsSheet({
                     onChange={(e) => setChatText(e.target.value)}
                     maxLength={400}
                     placeholder="Écrire au groupe…"
-                    className="flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0e7c9b] focus:bg-white"
+                    className="flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
                   />
                   <button
                     type="submit"
                     disabled={sendingMsg || !chatText.trim()}
                     aria-label="Envoyer"
-                    className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-[#0e7c9b] text-white active:scale-95 disabled:opacity-40"
+                    className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-[#0ea5e9] text-white active:scale-95 disabled:opacity-40"
                   >
                     <Send className="size-4" />
                   </button>
