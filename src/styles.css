@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Outfit", ui-sans-serif, sans-serif;
+  --color-night: #0b1520;
+  --color-night-2: #162433;
+  --color-ink: #12202b;
+  --color-ink-soft: #4c5e6c;
+  --color-snow: #f4efe6;
+  --color-paper: #fbf7f0;
+  --color-glacier: #147a92;
+  --color-sun: #e6a322;
+  --color-muted: #93a4b3;
+  --color-line: #e3d8c8;
+  --color-piste-green: #1f9d55;
+  --color-piste-blue: #1d6fbf;
+  --color-piste-red: #d23b3b;
+  --color-skier-copper: #e07a14;
+  --color-skier-glacier: #147a92;
+  --color-skier-pine: #1f9d55;
+  --color-skier-red: #d23b3b;
+  --color-skier-indigo: #3c4db8;
+  --color-skier-rose: #b0437a;
+  --color-skier-sun: #e6a322;
+  --color-skier-violet: #7a4db8;
+  --radius-card: 1.25rem;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--color-night);
+    color: var(--color-snow);
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  .sheet .text-muted {
+    color: var(--color-ink-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

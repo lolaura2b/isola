@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Isola Piste",
+      "hasCanvas": false,
+      "bodyTextLen": 320,
+      "bodyTextHash": "ce9dae4073b80aa68be6287b549824bfbee38c6fd916920a5b37c01b6a835d96",
+      "bodyTextPrefix": "ISOLA PISTE Isola 2000 · plan en temps réel Installer Groupe Val",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Isola Piste",
+      "hasCanvas": false,
+      "bodyTextLen": 292,
+      "bodyTextHash": "7a543292fbb23c0b1c3cffab4fd12bbde18d6d2438f60701764dcb676ae02edc",
+      "bodyTextPrefix": "ISOLA PISTE Isola 2000 · plan en temps réel Installer Groupe Val",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}
