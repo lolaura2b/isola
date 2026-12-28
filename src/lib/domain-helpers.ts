@@ -198,7 +198,10 @@ export function servedPistesOfLift(liftSegIds: string[]): ServedPiste[] {
 export function isFoodPoi(item: CatalogItem): boolean {
   return (
     item.kind === "poi" &&
-    (item.poiKind === "restaurant" || item.poiKind === "cafe" || item.poiKind === "food")
+    (item.poiKind === "restaurant" ||
+    item.poiKind === "cafe" ||
+    item.poiKind === "food" ||
+    item.poiKind === "bar")
   );
 }
 

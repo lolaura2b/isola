@@ -67,6 +67,8 @@ export function poiLabel(kind: string | null) {
       return "Hôtel";
     case "food":
       return "Snack";
+    case "bar":
+      return "Bar";
     case "station":
       return "Station";
     default:

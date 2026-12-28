@@ -51,9 +51,15 @@ export function meetupCandidates(): MeetupCandidate[] {
 
   // 1. Restaurants, cafés, snacks & Front de Neige station
   for (const poi of resort.pois) {
-    if (poi.kind === "restaurant" || poi.kind === "cafe" || poi.kind === "food") {
+    if (poi.kind === "restaurant" || poi.kind === "cafe" || poi.kind === "food" || poi.kind === "bar") {
       const subtitle =
-        poi.kind === "restaurant" ? "Restaurant" : poi.kind === "cafe" ? "Café" : "Snack";
+        poi.kind === "restaurant"
+          ? "Restaurant"
+          : poi.kind === "cafe"
+            ? "Café"
+            : poi.kind === "bar"
+              ? "Bar"
+              : "Snack";
       spots.push({
         id: poi.id,
         name: poi.name,
