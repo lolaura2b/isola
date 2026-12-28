@@ -7,6 +7,8 @@ import {
   CLOSED_ROUTE_REASON,
   departureOf,
   planRoute,
+  relatedSegmentIds,
+  AVOIDED_ROUTE_REASON,
 } from "./network.ts";
 import { findMidpointMeetups } from "./meetup.ts";
 import { buildResortStatus } from "./lumiplan-status.ts";
@@ -120,5 +122,107 @@ describe("routing with live closed lifts/pistes", () => {
       assert.equal(usesClosed(r.userLeg.steps), false, r.name);
       assert.equal(usesClosed(r.friendLeg.steps), false, r.name);
     }
+  });
+});
+
+describe("routing with user-avoided steps (Éviter)", () => {
+  const idsOf = (name: string, kind: "lift" | "piste") => {
+    const it = item(name, kind);
+    return new Set(it.segIds.flatMap((id) => relatedSegmentIds(id)));
+  };
+  const usesAny = (steps: { segId: string }[], ids: ReadonlySet<string>) =>
+    steps.some((s) => ids.has(s.segId));
+
+  it("relatedSegmentIds groups every segment of the same piste/lift", () => {
+    const vallon = item("Vallon", "piste");
+    const related = relatedSegmentIds(vallon.segIds[0]);
+    for (const id of vallon.segIds) assert.ok(related.includes(id));
+    assert.ok(related.length >= 2);
+  });
+
+  it("forces an alternative route that skips the avoided piste", () => {
+    const from = departureOf(item("Mercantour", "lift"));
+    const to = arrivalOf(item("Boulevarde", "piste"));
+    const base = planRoute(from.lon, from.lat, to.lon, to.lat);
+    assert.equal(base.ok, true);
+    const coq = idsOf("Coq", "piste");
+    assert.ok(base.ok && usesAny(base.steps, coq), "baseline uses Coq");
+
+    const alt = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: coq });
+    assert.equal(alt.ok, true);
+    if (alt.ok) {
+      assert.equal(usesAny(alt.steps, coq), false, "avoided piste must not be used");
+      if (alt.alt) assert.equal(usesAny(alt.alt.steps, coq), false, "variant must avoid it too");
+    }
+  });
+
+  it("forces an alternative route that skips the avoided lift", () => {
+    const from = departureOf(item("Belvédère", "lift"));
+    const to = arrivalOf(item("Géant", "piste"));
+    const base = planRoute(from.lon, from.lat, to.lon, to.lat);
+    assert.equal(base.ok, true);
+    const pelevos = idsOf("Pelevos", "lift");
+    assert.ok(base.ok && usesAny(base.steps, pelevos), "baseline uses Pelevos");
+
+    const alt = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: pelevos });
+    assert.equal(alt.ok, true);
+    if (alt.ok) assert.equal(usesAny(alt.steps, pelevos), false);
+  });
+
+  it("reports a clear message when no route remains without the avoided steps", () => {
+    const from = departureOf(item("Belvédère", "lift"));
+    const to = arrivalOf(item("Grande Combe", "lift"));
+    const base = planRoute(from.lon, from.lat, to.lon, to.lat);
+    assert.equal(base.ok, true);
+    if (!base.ok) return;
+    const all = new Set(
+      base.steps.filter((s) => s.kind !== "link").flatMap((s) => relatedSegmentIds(s.segId)),
+    );
+    const blocked = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: all });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.reason, AVOIDED_ROUTE_REASON);
+      assert.equal(blocked.blockedByAvoided, true);
+      assert.notEqual(blocked.blockedByClosures, true);
+    }
+  });
+
+  it("keeps closed-segment avoidance and level filters working alongside exclusions", () => {
+    const from = departureOf(item("Combe Grosse", "lift"));
+    const to = arrivalOf(item("Jo Martin", "piste"));
+    const open = planRoute(from.lon, from.lat, to.lon, to.lat, {
+      closedSegmentIds: closed,
+      avoidedSegmentIds: new Set(),
+    });
+    assert.equal(open.ok, true);
+    if (open.ok) assert.equal(usesClosed(open.steps), false);
+
+    const blockedClosed = planRoute(
+      departureOf(item("Combe Grosse", "lift")).lon,
+      departureOf(item("Combe Grosse", "lift")).lat,
+      arrivalOf(item("Chevrette", "piste")).lon,
+      arrivalOf(item("Chevrette", "piste")).lat,
+      { closedSegmentIds: closed, avoidedSegmentIds: new Set(["nonexistent"]) },
+    );
+    assert.equal(blockedClosed.ok, false);
+    if (!blockedClosed.ok) assert.equal(blockedClosed.blockedByClosures, true);
+
+    const easy = planRoute(from.lon, from.lat, to.lon, to.lat, {
+      level: "easy",
+      avoidedSegmentIds: new Set(),
+    });
+    if (easy.ok) {
+      for (const s of easy.steps) {
+        if (s.kind === "piste") assert.ok(s.difficulty === "novice" || s.difficulty === "easy");
+      }
+    }
+  });
+
+  it("behaves exactly as before when the avoided set is empty", () => {
+    const from = departureOf(item("Combe Grosse", "lift"));
+    const to = arrivalOf(item("Chevrette", "piste"));
+    const a = planRoute(from.lon, from.lat, to.lon, to.lat);
+    const b = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: new Set() });
+    assert.deepEqual(a, b);
   });
 });

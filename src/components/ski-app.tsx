@@ -23,7 +23,12 @@ import { FriendActionSheet } from "@/components/friend-action-sheet";
 import { SelfActionSheet } from "@/components/self-action-sheet";
 import { FriendsSheet } from "@/components/friends-sheet";
 import { GlacierLogo } from "@/components/glacier-logo";
-import { RoutePlannerCard, type RouteEndpoint } from "@/components/route-planner-card";
+import { LiftIcon } from "@/components/route-icons";
+import {
+  RoutePlannerCard,
+  type AvoidedStep,
+  type RouteEndpoint,
+} from "@/components/route-planner-card";
 import {
   PisteMap,
   type BuddyDot,
@@ -50,12 +55,14 @@ import {
   matchHere,
   planRoute,
   pois,
+  relatedSegmentIds,
   resort,
   segmentById,
   type CatalogItem,
   type Difficulty,
   type Match,
   type RoutePlan,
+  type RouteStep,
   type SkierLevel,
 } from "@/lib/network";
 import {
@@ -301,6 +308,21 @@ export function SkiApp() {
   const [routePlan, setRoutePlan] = useState<RoutePlan | null>(null);
   const [useAltRoute, setUseAltRoute] = useState(false);
   const [avoidClosed, setAvoidClosed] = useState(true);
+  const [avoidedSteps, setAvoidedSteps] = useState<(AvoidedStep & { segIds: string[] })[]>([]);
+  const avoidedSegmentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const a of avoidedSteps) for (const id of a.segIds) ids.add(id);
+    return ids;
+  }, [avoidedSteps]);
+  const avoidedKey = useMemo(() => [...avoidedSegmentIds].sort().join(","), [avoidedSegmentIds]);
+  const routeEndpointsKey = JSON.stringify([
+    routeStart.kind === "gps" ? "gps" : [routeStart.lon, routeStart.lat, routeStart.label],
+    routeEnd,
+  ]);
+  // New start/destination: forget the steps the skier had chosen to avoid.
+  useEffect(() => {
+    setAvoidedSteps([]);
+  }, [routeEndpointsKey]);
   const {
     status: resortStatus,
     refresh: refreshResortStatus,
@@ -592,6 +614,7 @@ export function SkiApp() {
       level: skierLevel,
       closedSegmentIds,
       avoidClosed,
+      avoidedSegmentIds,
     });
     setRoutePlan(plan);
     if (isNewRoute) {
@@ -603,7 +626,7 @@ export function SkiApp() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus, closedKey, avoidClosed]);
+  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus, closedKey, avoidClosed, avoidedKey]);
 
   const selectCatalogItem = useCallback(
     (item: CatalogItem) => {
@@ -1032,7 +1055,8 @@ export function SkiApp() {
                         <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
                       )}
                       {item.kind === "lift" && (
-                        <span className="shrink-0 rounded-md bg-[#0b1f3a] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        <span className="flex shrink-0 items-center gap-1 rounded-md bg-[#0b1f3a] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          <LiftIcon aerialway={item.aerialway} className="size-3.5 text-[#7dd3fc]" />
                           {spec?.shortCode ?? "RM"}
                         </span>
                       )}
@@ -1207,9 +1231,30 @@ export function SkiApp() {
             hasClosures={closedSegmentIds.size > 0}
             onToggleAvoidClosed={() => setAvoidClosed((v) => !v)}
             onIncludeClosed={() => setAvoidClosed(false)}
+            avoided={avoidedSteps}
+            onAvoidStep={(step: RouteStep) => {
+              if (step.kind !== "piste" && step.kind !== "lift") return;
+              const key = step.kind + "|" + step.name;
+              setAvoidedSteps((cur) =>
+                cur.some((a) => a.key === key)
+                  ? cur
+                  : [
+                      ...cur,
+                      {
+                        key,
+                        name: step.name,
+                        kind: step.kind as "piste" | "lift",
+                        segIds: relatedSegmentIds(step.segId),
+                      },
+                    ],
+              );
+            }}
+            onUnavoidStep={(key) => setAvoidedSteps((cur) => cur.filter((a) => a.key !== key))}
+            onClearAvoided={() => setAvoidedSteps([])}
             onClose={() => {
               setRouteOpen(false);
               setRouteEnd(null);
+              setAvoidedSteps([]);
             }}
           />
         )}
@@ -1480,7 +1525,8 @@ export function SkiApp() {
                         <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
                       )}
                       {item.kind === "lift" && (
-                        <span className="shrink-0 rounded-lg bg-[#0b1f3a] px-2 py-0.5 text-[11px] font-bold text-white">
+                        <span className="flex shrink-0 items-center gap-1 rounded-lg bg-[#0b1f3a] px-2 py-0.5 text-[11px] font-bold text-white">
+                          <LiftIcon aerialway={item.aerialway} className="size-4 text-[#7dd3fc]" />
                           {spec?.shortCode ?? "RM"}
                         </span>
                       )}

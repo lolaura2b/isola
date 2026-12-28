@@ -9,19 +9,24 @@ import {
   Search,
   Utensils,
   X,
+  Ban,
 } from "lucide-react";
 import { isFoodPoi, searchCatalogItems } from "@/lib/domain-helpers";
 import { formatDuration, formatKm } from "@/lib/geo";
 import { liftSpecFor } from "@/lib/lift-specs";
+import { LiftIcon, RouteStepIcon } from "@/components/route-icons";
 import {
   arrivalOf,
   departureOf,
+  resort,
+  segmentById,
   type CatalogItem,
   type RouteLeg,
   type RoutePlan,
+  type RouteStep,
   type SkierLevel,
 } from "@/lib/network";
-import { diffBarClass } from "@/lib/ski";
+import { diffBarClass, diffLabel, liftLabel } from "@/lib/ski";
 import {
   itemLiveStatus,
   STATUS_LABEL,
@@ -33,6 +38,25 @@ import { StatusBadge, StatusDot } from "@/components/status-badge";
 export type RouteEndpoint =
   | { kind: "gps"; label: string }
   | { kind: "point"; lon: number; lat: number; label: string; itemId?: string };
+
+export type AvoidedStep = { key: string; name: string; kind: "piste" | "lift" };
+
+const segById = new Map(resort.segments.map((s) => [s.id, s]));
+
+/** Vertical gain (+) for lifts / loss (−) for pistes, from the step segment elevations. */
+function verticalOf(step: RouteStep): number | null {
+  const seg = segById.get(step.segId) ?? segmentById(step.segId);
+  if (!seg) return null;
+  const v = Math.round(Math.abs(seg.top - seg.base));
+  return v >= 10 ? v : null;
+}
+
+function liftTypeText(step: RouteStep): string {
+  const label = liftLabel(step.aerialway);
+  const spec = liftSpecFor([step.segId]);
+  if (step.aerialway === "chair_lift" && spec?.seats) return `${label} ${spec.seats} pl.`;
+  return label;
+}
 
 const LEVEL_OPTIONS: { id: SkierLevel; label: string }[] = [
   { id: "all", label: "Tous niveaux" },
@@ -59,6 +83,10 @@ export function RoutePlannerCard({
   hasClosures = false,
   onToggleAvoidClosed,
   onIncludeClosed,
+  avoided = [],
+  onAvoidStep,
+  onUnavoidStep,
+  onClearAvoided,
 }: {
   start: RouteEndpoint;
   end: RouteEndpoint | null;
@@ -78,6 +106,10 @@ export function RoutePlannerCard({
   hasClosures?: boolean;
   onToggleAvoidClosed?: () => void;
   onIncludeClosed?: () => void;
+  avoided?: AvoidedStep[];
+  onAvoidStep?: (step: RouteStep) => void;
+  onUnavoidStep?: (key: string) => void;
+  onClearAvoided?: () => void;
 }) {
   const [editing, setEditing] = useState<"start" | "end" | null>(end ? null : "end");
   const [query, setQuery] = useState("");
@@ -92,6 +124,35 @@ export function RoutePlannerCard({
     return st === "scheduled" || st === "delayed";
   });
   const blockedByClosures = !!plan && !plan.ok && plan.blockedByClosures === true;
+  const blockedByAvoided = !!plan && !plan.ok && plan.blockedByAvoided === true;
+
+  const avoidedChips =
+    avoided.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-bold text-[#64748b]">Sans :</span>
+        {avoided.map((a) => (
+          <button
+            key={a.key}
+            type="button"
+            onClick={() => onUnavoidStep?.(a.key)}
+            aria-label={`Réautoriser ${a.name}`}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[#fecaca] bg-[#fef2f2] px-2.5 py-1 text-[11px] font-bold text-[#b91c1c] transition active:scale-[0.97]"
+          >
+            <span className="max-w-[150px] truncate">{a.name}</span>
+            <X className="size-3.5 shrink-0" />
+          </button>
+        ))}
+        {avoided.length > 1 && onClearAvoided && (
+          <button
+            type="button"
+            onClick={onClearAvoided}
+            className="min-h-8 rounded-full px-2 py-1 text-[11px] font-bold text-[#0369a1] underline-offset-2 hover:underline"
+          >
+            Tout réautoriser
+          </button>
+        )}
+      </div>
+    ) : null;
 
   const results = useMemo(() => {
     const q = query.trim();
@@ -261,7 +322,8 @@ export function RoutePlannerCard({
                         <span className={`size-2.5 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
                       )}
                       {item.kind === "lift" && (
-                        <span className="shrink-0 rounded bg-[#0b1f3a] px-1 py-0.5 text-[9px] font-bold text-white">
+                        <span className="flex shrink-0 items-center gap-1 rounded bg-[#0b1f3a] px-1 py-0.5 text-[9px] font-bold text-white">
+                          <LiftIcon aerialway={item.aerialway} className="size-3.5 text-[#7dd3fc]" />
                           {spec?.shortCode ?? "RM"}
                         </span>
                       )}
@@ -361,35 +423,109 @@ export function RoutePlannerCard({
                 )}
               </div>
 
-              {activeLeg.steps.length > 0 && (
+              {avoidedChips && <div className="mt-1.5">{avoidedChips}</div>}
+
+              {minimized && legSteps.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                  {activeLeg.steps
-                    .filter((s) => s.kind !== "link")
-                    .slice(0, 7)
-                    .map((step, i) => {
-                      const st = stepStatus(step.segId);
-                      return (
+                  {legSteps.slice(0, 7).map((step, i) => {
+                    const st = stepStatus(step.segId);
+                    return (
+                      <span
+                        key={`${step.segId}-${i}`}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          st === "closed"
+                            ? "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                            : "bg-[#f4f8fc] text-[#0b1f3a]"
+                        }`}
+                      >
+                        <RouteStepIcon
+                          kind={step.kind}
+                          aerialway={step.aerialway}
+                          difficulty={step.difficulty}
+                          className={`size-3.5 ${step.kind === "lift" ? "text-[#0369a1]" : ""}`}
+                        />
+                        {step.name}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!minimized && legSteps.length > 0 && (
+                <ol className="mt-1.5 max-h-[40dvh] space-y-1 overflow-y-auto pr-0.5">
+                  {legSteps.map((step, i) => {
+                    const st = stepStatus(step.segId);
+                    const isLift = step.kind === "lift";
+                    const vertical = verticalOf(step);
+                    const closedStep = st === "closed";
+                    return (
+                      <li
+                        key={`${step.segId}-${i}`}
+                        className={`flex items-center gap-2 rounded-xl border px-2 py-1 ${
+                          closedStep
+                            ? "border-[#fecaca] bg-[#fef2f2]"
+                            : isLift
+                              ? "border-[#cfe6fb] bg-[#f0f7ff]"
+                              : "border-[#e3ebf4] bg-white"
+                        }`}
+                      >
                         <span
-                          key={`${step.segId}-${i}`}
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            st === "closed"
-                              ? "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
-                              : "bg-[#f4f8fc] text-[#0b1f3a]"
+                          className={`flex size-8 shrink-0 items-center justify-center rounded-xl ${
+                            isLift ? "bg-[#0b1f3a] text-[#7dd3fc]" : "bg-[#f4f8fc]"
                           }`}
                         >
-                          {step.kind === "piste" ? (
-                            <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
-                          ) : (
-                            <span className="text-[10px]">🚡</span>
-                          )}
-                          {step.name}
-                          {resortStatus && st !== "unknown" && st !== "open" && (
-                            <StatusBadge status={st} size="sm" />
-                          )}
+                          <RouteStepIcon
+                            kind={step.kind}
+                            aerialway={step.aerialway}
+                            difficulty={step.difficulty}
+                            className="size-6"
+                          />
                         </span>
-                      );
-                    })}
-                </div>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wide">
+                            {isLift ? (
+                              <span className="text-[#0369a1]">↗ Remontée · {liftTypeText(step)}</span>
+                            ) : (
+                              <span className="flex items-center gap-1 text-[#475b74]">
+                                <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
+                                ↘ Piste {diffLabel(step.difficulty).toLowerCase()}
+                              </span>
+                            )}
+                          </span>
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-[13px] font-bold text-[#0b1f3a]">{step.name}</span>
+                            {resortStatus && st !== "unknown" && st !== "open" && (
+                              <StatusBadge status={st} size="sm" />
+                            )}
+                          </span>
+                          <span className="block text-[11px] font-semibold text-[#64748b]">
+                            {formatKm(step.lengthM)}
+                            {vertical != null && (
+                              <>
+                                {" · "}
+                                <span className={isLift ? "text-[#0369a1]" : "text-[#475b74]"}>
+                                  {isLift ? "+" : "−"}
+                                  {vertical} m
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </span>
+                        {onAvoidStep && (
+                          <button
+                            type="button"
+                            onClick={() => onAvoidStep(step)}
+                            aria-label={`Éviter ${step.name}`}
+                            className="flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-[#d9e5f2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#475b74] transition hover:border-[#fca5a5] hover:text-[#b91c1c] active:scale-[0.96]"
+                          >
+                            <Ban className="size-3.5" />
+                            Éviter
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
               )}
 
               {closedSteps.length > 0 && (
@@ -406,6 +542,7 @@ export function RoutePlannerCard({
             </>
           ) : blockedByClosures ? (
             <div className="space-y-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-2.5 py-2">
+              {avoidedChips}
               <p className="text-xs font-semibold text-[#b91c1c]">{!plan.ok ? plan.reason : ""}</p>
               {onIncludeClosed && (
                 <button
@@ -417,10 +554,27 @@ export function RoutePlannerCard({
                 </button>
               )}
             </div>
+          ) : blockedByAvoided ? (
+            <div className="space-y-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-2.5 py-2">
+              {avoidedChips}
+              <p className="text-xs font-semibold text-[#b91c1c]">{!plan.ok ? plan.reason : ""}</p>
+              {onClearAvoided && (
+                <button
+                  type="button"
+                  onClick={onClearAvoided}
+                  className="w-full rounded-xl bg-[#0b1f3a] px-3 py-2 text-xs font-bold text-white transition active:scale-[0.98]"
+                >
+                  Tout réautoriser
+                </button>
+              )}
+            </div>
           ) : (
-            <p className="rounded-xl bg-[#fff1eb] px-2.5 py-1.5 text-xs font-semibold text-[#c2410c]">
-              {!plan.ok ? plan.reason : ""}
-            </p>
+            <>
+              {avoidedChips && <div className="mb-1.5">{avoidedChips}</div>}
+              <p className="rounded-xl bg-[#fff1eb] px-2.5 py-1.5 text-xs font-semibold text-[#c2410c]">
+                {!plan.ok ? plan.reason : ""}
+              </p>
+            </>
           )}
         </div>
       )}
