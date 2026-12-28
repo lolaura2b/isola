@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Compass, Layers, LocateFixed, Minus, Plus } from "lucide-react";
+import { Compass, Layers, LocateFixed, Map as MapIcon, Minus, Navigation, Plus } from "lucide-react";
 import { project, unproject } from "@/lib/geo";
+import {
+  gpsToOfficialWorld,
+  OFFICIAL_MAP_HEIGHT,
+  OFFICIAL_MAP_IMAGE_URL,
+  OFFICIAL_MAP_WIDTH,
+  OFFICIAL_MAP_WORLD_BOUNDS,
+} from "@/lib/official-map-warp";
 import { LIFT_SPECS } from "@/lib/lift-specs";
 import { resort, type Difficulty, type Segment } from "@/lib/network";
 import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
@@ -52,7 +59,40 @@ export type TapHit =
   | { type: "ping"; pingId: string };
 
 type View = MapView;
-export type BaseMap = "ski" | "topo" | "sat";
+export type BaseMap = "ski" | "topo" | "sat" | "official";
+type GpsBaseMap = Exclude<BaseMap, "official">;
+
+const BASE_MAP_STORAGE_KEY = "isola-piste:base-map";
+
+function loadSavedBaseMap(): BaseMap {
+  if (typeof window === "undefined") return "ski";
+  try {
+    const raw = window.localStorage.getItem(BASE_MAP_STORAGE_KEY);
+    if (raw === "ski" || raw === "topo" || raw === "sat" || raw === "official") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "ski";
+}
+
+function buildOfficialPolylinePath(coords: readonly (readonly number[])[]): string {
+  if (coords.length < 2) return "";
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [lon0, lat0] = coords[i];
+    const [lon1, lat1] = coords[i + 1];
+    const dist = Math.hypot(lon1 - lon0, lat1 - lat0);
+    const steps = dist > 0.004 ? 8 : dist > 0.0015 ? 4 : 1;
+    for (let s = i === 0 ? 0 : 1; s <= steps; s++) {
+      const t = s / steps;
+      const p = gpsToOfficialWorld(lon0 + (lon1 - lon0) * t, lat0 + (lat1 - lat0) * t);
+      pts.push({ x: p.x, y: p.y });
+    }
+  }
+  return pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`).join(" ");
+}
 
 type Tile = {
   key: string;
@@ -98,7 +138,7 @@ function tileUrl(base: BaseMap, z: number, x: number, y: number) {
 }
 
 function collectTiles(view: View, size: { w: number; h: number }, base: BaseMap): Tile[] {
-  if (!(view.scale > 0.001) || size.w < 40 || size.h < 40) return [];
+  if (base === "official" || !(view.scale > 0.001) || size.w < 40 || size.h < 40) return [];
   const cos = Math.cos((44.186 * Math.PI) / 180);
   let z = Math.round(Math.log2(156543.03 * cos * view.scale));
   z = Math.max(11, Math.min(17, z));
@@ -216,8 +256,21 @@ export function PisteMap({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 390, h: 720 });
-  const [base, setBase] = useState<BaseMap>("ski");
+  const [base, setBase] = useState<BaseMap>(() => loadSavedBaseMap());
+  const lastGpsBaseRef = useRef<GpsBaseMap>(base === "official" ? "ski" : base);
+  const isOfficial = base === "official";
   const fitScale = useRef(0.12);
+
+  useEffect(() => {
+    if (base !== "official") {
+      lastGpsBaseRef.current = base;
+    }
+    try {
+      window.localStorage.setItem(BASE_MAP_STORAGE_KEY, base);
+    } catch {
+      // ignore storage errors
+    }
+  }, [base]);
   const animRef = useRef<number | null>(null);
 
   const projected = useMemo(() => {
@@ -263,23 +316,34 @@ export function PisteMap({
     };
   }, []);
 
+  const activeBounds = isOfficial ? OFFICIAL_MAP_WORLD_BOUNDS : projected.bounds;
+
+  const projectPoint = useCallback(
+    (lon: number, lat: number, mode: BaseMap = base) =>
+      mode === "official" ? gpsToOfficialWorld(lon, lat) : project(lon, lat),
+    [base],
+  );
+
   const computeFitAll = useCallback(
-    (w: number, h: number): View => {
-      const { minX, maxX, minY, maxY } = projected.bounds;
-      const spanX = Math.max(100, maxX - minX);
-      const spanY = Math.max(100, maxY - minY);
-      const scale = Math.min((w * 0.86) / spanX, (h * 0.72) / spanY);
+    (w: number, h: number, mode: BaseMap = base): View => {
+      const b = mode === "official" ? OFFICIAL_MAP_WORLD_BOUNDS : projected.bounds;
+      const spanX = Math.max(100, b.maxX - b.minX);
+      const spanY = Math.max(100, b.maxY - b.minY);
+      const scale =
+        mode === "official"
+          ? Math.min((w * 0.96) / spanX, (h * 0.8) / spanY)
+          : Math.min((w * 0.86) / spanX, (h * 0.72) / spanY);
       fitScale.current = scale;
       return {
-        cx: (minX + maxX) / 2,
-        cy: (minY + maxY) / 2,
+        cx: (b.minX + b.maxX) / 2,
+        cy: (b.minY + b.maxY) / 2,
         scale,
       };
     },
-    [projected.bounds],
+    [base, projected.bounds],
   );
 
-  const [view, setView] = useState<View>(() => computeFitAll(390, 720));
+  const [view, setView] = useState<View>(() => computeFitAll(390, 720, base));
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -352,35 +416,44 @@ export function PisteMap({
     const offsetScreenY = Math.max(0, (bottomPad - topPad) / 2);
 
     if (focusRequest.bounds) {
-      const sw = project(focusRequest.bounds.minLon, focusRequest.bounds.minLat);
-      const ne = project(focusRequest.bounds.maxLon, focusRequest.bounds.maxLat);
-      const spanX = Math.max(160, Math.abs(ne.x - sw.x));
-      const spanY = Math.max(160, Math.abs(ne.y - sw.y));
+      const { minLon, maxLon, minLat, maxLat } = focusRequest.bounds;
+      const corners = [
+        projectPoint(minLon, minLat),
+        projectPoint(maxLon, minLat),
+        projectPoint(minLon, maxLat),
+        projectPoint(maxLon, maxLat),
+      ];
+      const minX = Math.min(...corners.map((c) => c.x));
+      const maxX = Math.max(...corners.map((c) => c.x));
+      const minY = Math.min(...corners.map((c) => c.y));
+      const maxY = Math.max(...corners.map((c) => c.y));
+      const spanX = Math.max(160, maxX - minX);
+      const spanY = Math.max(160, maxY - minY);
       const rawScale = Math.min((usableW * 0.78) / spanX, (usableH * 0.72) / spanY);
       const targetScale = Math.max(minS * 1.35, Math.min(maxS * 0.78, rawScale));
-      const cx = (sw.x + ne.x) / 2;
+      const cx = (minX + maxX) / 2;
       // Shift camera center so the full bounding box sits centered in the visible map area above the bottom sheet
-      const cy = (sw.y + ne.y) / 2 - offsetScreenY / targetScale;
+      const cy = (minY + maxY) / 2 - offsetScreenY / targetScale;
       animateTo({ cx, cy, scale: targetScale });
     } else if (focusRequest.point) {
-      const p = project(focusRequest.point.lon, focusRequest.point.lat);
+      const p = projectPoint(focusRequest.point.lon, focusRequest.point.lat);
       const desiredZoom = focusRequest.point.minZoom ?? 2.4;
       const targetScale = Math.min(maxS, Math.max(viewRef.current.scale, fitScale.current * desiredZoom));
       animateTo({ cx: p.x, cy: p.y - offsetScreenY / targetScale, scale: targetScale });
     }
-  }, [focusRequest, size.w, size.h, animateTo]);
+  }, [focusRequest, size.w, size.h, animateTo, projectPoint]);
 
   // Follow user GPS ONLY when follow === true
   useEffect(() => {
     if (!follow || !meFix) return;
-    const p = project(meFix.lon, meFix.lat);
+    const p = projectPoint(meFix.lon, meFix.lat);
     const minFollowScale = fitScale.current * 2.1;
     setView((v) => ({
       cx: p.x,
       cy: p.y,
       scale: Math.max(v.scale, minFollowScale),
     }));
-  }, [follow, meFix]);
+  }, [follow, meFix, projectPoint]);
 
   const fitAll = useCallback(() => {
     onUserInteract();
@@ -429,7 +502,7 @@ export function PisteMap({
       }
       if (g.moved) {
         commitView(
-          applyPan(g.startView, dx, dy, projected.bounds, size, fitScale.current),
+          applyPan(g.startView, dx, dy, activeBounds, size, fitScale.current),
         );
       }
     } else if (pts.length >= 2 && g.pinchDist > 0) {
@@ -445,7 +518,7 @@ export function PisteMap({
           g.pinchDist,
           dist,
           { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-          projected.bounds,
+          activeBounds,
           fitScale.current,
         ),
       );
@@ -467,7 +540,7 @@ export function PisteMap({
     // 1. Pings
     for (const ping of pings) {
       if (ping.lon == null || ping.lat == null) continue;
-      const p = project(ping.lon, ping.lat);
+      const p = projectPoint(ping.lon, ping.lat);
       const sp = toScreen(p.x, p.y);
       if (Math.hypot(sp.x - sx, sp.y - sy) < 26) {
         onTap({ type: "ping", pingId: ping.id });
@@ -477,13 +550,16 @@ export function PisteMap({
 
     // 2. Buddies (generous glove-friendly hit target for enlarged avatar badges)
     for (const b of buddies) {
-      const p = project(b.lon, b.lat);
+      const p = projectPoint(b.lon, b.lat);
       const sp = toScreen(p.x, p.y);
       if (Math.hypot(sp.x - sx, sp.y - sy) < 32) {
         onTap({ type: "peer", peerId: b.id });
         return;
       }
     }
+
+    // In Plan Officiel mode, the base map is the official panoramic artwork (only live markers are tappable)
+    if (isOfficial) return;
 
     // 3. POIs (a food pin hidden inside a zoomed-out cluster never steals the tap
     // from the pin that is actually drawn there)
@@ -552,7 +628,7 @@ export function PisteMap({
         factor,
         { x: e.clientX, y: e.clientY },
         { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-        projected.bounds,
+        activeBounds,
         fitScale.current,
       ),
     );
@@ -566,21 +642,42 @@ export function PisteMap({
     const ep = endpointsOfSegments(selectedSegIds);
     if (!ep) return null;
     return {
-      top: project(ep.top[0], ep.top[1]),
-      bottom: project(ep.bottom[0], ep.bottom[1]),
+      top: projectPoint(ep.top[0], ep.top[1]),
+      bottom: projectPoint(ep.bottom[0], ep.bottom[1]),
     };
-  }, [selectedSegIds]);
+  }, [selectedSegIds, projectPoint]);
   const tiles = useMemo(() => collectTiles(view, size, base), [view, size, base]);
 
   const routePath = useMemo(() => {
     if (!routeLine || routeLine.length < 2) return null;
+    if (isOfficial) {
+      return buildOfficialPolylinePath(routeLine);
+    }
     return routeLine
       .map(([lon, lat], i) => {
         const p = project(lon, lat);
         return `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`;
       })
       .join(" ");
-  }, [routeLine]);
+  }, [routeLine, isOfficial]);
+
+  const officialHighlights = useMemo(() => {
+    if (!isOfficial) return null;
+    const segPaths =
+      selectedSegIds.length > 0
+        ? resort.segments
+            .filter((s) => selectedSet.has(s.id))
+            .map((seg) => ({
+              id: seg.id,
+              kind: seg.kind,
+              difficulty: seg.difficulty,
+              path: buildOfficialPolylinePath(seg.coords),
+            }))
+        : [];
+    const poi = selectedPoiId ? resort.pois.find((p) => p.id === selectedPoiId) ?? null : null;
+    const poiPt = poi ? { poi, ...gpsToOfficialWorld(poi.lon, poi.lat) } : null;
+    return { segPaths, poiPt };
+  }, [isOfficial, selectedSegIds.length, selectedSet, selectedPoiId]);
 
   // Smart screen-space collision avoidance for piste & lift labels so the map stays crisp
   const visibleLabels = useMemo(() => {
@@ -719,11 +816,34 @@ export function PisteMap({
   const drawnFoodIds = useRef<Set<string> | null>(null);
   drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
 
-  const mePt = meFix ? project(meFix.lon, meFix.lat) : null;
+  const mePt = meFix ? projectPoint(meFix.lon, meFix.lat) : null;
+  const switchBase = useCallback(
+    (next: BaseMap) => {
+      if (next === base) return;
+      const changingCoordSpace = (base === "official") !== (next === "official");
+      if (changingCoordSpace) {
+        stopAnim();
+        const fit = computeFitAll(size.w, size.h, next);
+        if (follow && meFix) {
+          const p = projectPoint(meFix.lon, meFix.lat, next);
+          commitView({ cx: p.x, cy: p.y, scale: fit.scale * 2.1 });
+        } else {
+          commitView(fit);
+        }
+      }
+      setBase(next);
+    },
+    [base, stopAnim, computeFitAll, size.w, size.h, follow, meFix, projectPoint, commitView],
+  );
   const cycleBase = () => {
-    setBase((cur) => (cur === "ski" ? "topo" : cur === "topo" ? "sat" : "ski"));
+    if (base === "official") {
+      switchBase(lastGpsBaseRef.current);
+    } else {
+      switchBase(base === "ski" ? "topo" : base === "topo" ? "sat" : "ski");
+    }
   };
-  const baseLabel = base === "ski" ? "SKI" : base === "topo" ? "TOPO" : "SAT";
+  const baseLabel =
+    base === "official" ? "PLAN" : base === "ski" ? "SKI" : base === "topo" ? "TOPO" : "SAT";
 
   const vbX = view.cx - size.w / 2 / view.scale;
   const vbY = -view.cy - size.h / 2 / view.scale;
@@ -744,10 +864,14 @@ export function PisteMap({
     <div
       ref={wrapRef}
       className="relative h-full w-full overflow-hidden select-none touch-none"
-      style={{ background: base === "sat" ? "#0f1d2a" : "#eaf2f7", touchAction: "none" }}
+      style={{
+        background: isOfficial ? "#0B1F3A" : base === "sat" ? "#0f1d2a" : "#eaf2f7",
+        touchAction: "none",
+      }}
     >
-      {/* Base Map Tiles */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" style={tileLayerStyle}>
+      {/* Base Map Tiles (GPS modes only) */}
+      {!isOfficial && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" style={tileLayerStyle}>
         {tiles.map((tile) => (
           <img
             key={tile.key}
@@ -763,7 +887,8 @@ export function PisteMap({
             }}
           />
         ))}
-      </div>
+        </div>
+      )}
 
       {/* Subtle cool alpine snow veil in Plan Ski mode so pistes pop like a resort map */}
       {base === "ski" && (
@@ -787,6 +912,166 @@ export function PisteMap({
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
       >
+        {/* Official HD Panoramic Piste Map Layer */}
+        {isOfficial && (
+          <g>
+            <image
+              href={OFFICIAL_MAP_IMAGE_URL}
+              x={0}
+              y={0}
+              width={OFFICIAL_MAP_WIDTH}
+              height={OFFICIAL_MAP_HEIGHT}
+              preserveAspectRatio="none"
+            />
+
+            {/* Selected Piste / Lift Highlight on Official Map */}
+            {officialHighlights && officialHighlights.segPaths.length > 0 && (
+              <g>
+                {officialHighlights.segPaths.map((item) => (
+                  <g key={`off-hl-${item.id}`}>
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#0ea5e9"
+                      strokeOpacity={0.38}
+                      strokeWidth={px(18)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#ff5a1f"
+                      strokeOpacity={0.92}
+                      strokeWidth={px(10)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={px(4.8)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                ))}
+                {selectedEndpoints && (
+                  <g>
+                    <circle
+                      cx={selectedEndpoints.top.x}
+                      cy={-selectedEndpoints.top.y}
+                      r={px(10)}
+                      fill="#0ea5e9"
+                      fillOpacity={0.3}
+                      className="animate-map-pulse"
+                    />
+                    <circle
+                      cx={selectedEndpoints.top.x}
+                      cy={-selectedEndpoints.top.y}
+                      r={px(6)}
+                      fill="#0b1f3a"
+                      stroke="#ffffff"
+                      strokeWidth={px(2.4)}
+                    />
+                    <circle
+                      cx={selectedEndpoints.bottom.x}
+                      cy={-selectedEndpoints.bottom.y}
+                      r={px(6)}
+                      fill="#ff5a1f"
+                      stroke="#ffffff"
+                      strokeWidth={px(2.4)}
+                    />
+                  </g>
+                )}
+              </g>
+            )}
+
+            {/* Selected POI Pin on Official Map */}
+            {officialHighlights?.poiPt && (() => {
+              const pt = officialHighlights.poiPt;
+              const labelW = px(pt.poi.name.length * 6 + 20);
+              return (
+                <g>
+                  <circle
+                    cx={pt.x}
+                    cy={-pt.y}
+                    r={px(16)}
+                    fill="#ff5a1f"
+                    fillOpacity={0.32}
+                    className="animate-map-pulse"
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={-pt.y}
+                    r={px(8.5)}
+                    fill="#ff5a1f"
+                    stroke="#ffffff"
+                    strokeWidth={px(2.6)}
+                  />
+                  <g style={{ pointerEvents: "none" }}>
+                    <rect
+                      x={pt.x - labelW / 2}
+                      y={-pt.y - px(31)}
+                      width={labelW}
+                      height={px(18)}
+                      rx={px(9)}
+                      fill="#ff5a1f"
+                      stroke="#ffffff"
+                      strokeWidth={px(1.4)}
+                    />
+                    <text
+                      x={pt.x}
+                      y={-pt.y - px(18.8)}
+                      textAnchor="middle"
+                      fontSize={px(9.6)}
+                      fontWeight={700}
+                      fill="#ffffff"
+                    >
+                      {pt.poi.name}
+                    </text>
+                  </g>
+                </g>
+              );
+            })()}
+
+            {/* Active Route Overlay on Official Map */}
+            {routePath && (
+              <g>
+                <path
+                  d={routePath}
+                  fill="none"
+                  stroke="#0ea5e9"
+                  strokeOpacity={0.35}
+                  strokeWidth={px(15)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={routePath}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={px(8.5)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={routePath}
+                  fill="none"
+                  stroke="#0e7c9b"
+                  strokeWidth={px(4.8)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            )}
+          </g>
+        )}
+
+        {/* Vector GPS Map Layers (Plan Ski / Topo / Satellite) */}
+        {!isOfficial && (
+          <g>
         {/* Sector watermarks */}
         {zoom < 2.6 &&
           projected.sectorPts.map((s) => (
@@ -1183,10 +1468,13 @@ export function PisteMap({
           );
         })}
 
+          </g>
+        )}
+
         {/* Active Quick Pings on Map */}
         {pings.map((ping) => {
           if (ping.lon == null || ping.lat == null) return null;
-          const p = project(ping.lon, ping.lat);
+          const p = projectPoint(ping.lon, ping.lat);
           const isUrgent = ping.kind === "help";
           const fill = isUrgent ? "#dc2626" : "#0e7c9b";
           return (
@@ -1222,7 +1510,7 @@ export function PisteMap({
 
         {/* Friends (big, unmistakable avatar badges — live halo when active, dashed ring when stale) */}
         {buddies.map((b) => {
-          const p = project(b.lon, b.lat);
+          const p = projectPoint(b.lon, b.lat);
           const color = `var(${SKIER_VAR[b.colorIndex % SKIER_VAR.length]})`;
           const glyph = skierBadgeGlyph(b.name, b.avatar);
           const badgeText = b.stale && b.agoLabel ? `${b.name} · ${b.agoLabel}` : b.name;
@@ -1345,7 +1633,7 @@ export function PisteMap({
         {/* User GPS Position */}
         {mePt && (
           <g>
-            {meFix?.accuracy != null && meFix.accuracy > 5 && meFix.accuracy < 180 && (
+            {!isOfficial && meFix?.accuracy != null && meFix.accuracy > 5 && meFix.accuracy < 180 && (
               <circle
                 cx={mePt.x}
                 cy={-mePt.y}
@@ -1357,18 +1645,28 @@ export function PisteMap({
                 strokeWidth={px(1.2)}
               />
             )}
+            {isOfficial && (
+              <circle
+                cx={mePt.x}
+                cy={-mePt.y}
+                r={px(16)}
+                fill={meColor || "#ff5a1f"}
+                fillOpacity={0.3}
+                className="animate-map-pulse"
+              />
+            )}
             <circle
               cx={mePt.x}
               cy={-mePt.y}
-              r={px(10.5)}
+              r={px(isOfficial ? 11.5 : 10.5)}
               fill="#ffffff"
-              fillOpacity={0.96}
+              fillOpacity={0.98}
             />
             <circle
               cx={mePt.x}
               cy={-mePt.y}
-              r={px(6.8)}
-              fill={meColor || "#0e7c9b"}
+              r={px(isOfficial ? 7.6 : 6.8)}
+              fill={meColor || (isOfficial ? "#ff5a1f" : "#0e7c9b")}
             />
           </g>
         )}
@@ -1408,7 +1706,7 @@ export function PisteMap({
               stopAnim();
               onUserInteract();
               commitView(
-                applyButtonZoom(viewRef.current, 1.45, projected.bounds, size, fitScale.current),
+                applyButtonZoom(viewRef.current, 1.45, activeBounds, size, fitScale.current),
               );
             }}
             aria-label="Zoomer"
@@ -1422,7 +1720,7 @@ export function PisteMap({
               stopAnim();
               onUserInteract();
               commitView(
-                applyButtonZoom(viewRef.current, 1 / 1.45, projected.bounds, size, fitScale.current),
+                applyButtonZoom(viewRef.current, 1 / 1.45, activeBounds, size, fitScale.current),
               );
             }}
             aria-label="Dézoomer"
@@ -1441,11 +1739,63 @@ export function PisteMap({
         </div>
       </div>
 
+      {/* 1-Tap Mode Toggle: Carte GPS <-> Plan Officiel */}
+      <div className="absolute bottom-[98px] left-3 z-10 flex flex-col items-start gap-1.5">
+        {isOfficial && (routePath || selectedSegIds.length > 0 || selectedPoiId) && (
+          <button
+            type="button"
+            onClick={() => switchBase(lastGpsBaseRef.current)}
+            className="flex items-center gap-1 rounded-full border border-sky-300/60 bg-[#0b1f3a]/90 px-2.5 py-1 text-[10.5px] font-semibold text-sky-200 shadow-md backdrop-blur-md active:scale-95"
+          >
+            <Navigation className="size-3 text-sky-300" />
+            Intersections précises · Carte GPS
+          </button>
+        )}
+        <div
+          role="group"
+          aria-label="Mode de carte"
+          className="flex items-center rounded-2xl border border-slate-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-md"
+        >
+          <button
+            type="button"
+            onClick={() => switchBase(lastGpsBaseRef.current)}
+            aria-pressed={!isOfficial}
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 ${
+              !isOfficial
+                ? "bg-[#0b1f3a] text-white shadow-xs"
+                : "text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            <Navigation className="size-3.5" />
+            Carte GPS
+          </button>
+          <button
+            type="button"
+            onClick={() => switchBase("official")}
+            aria-pressed={isOfficial}
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 ${
+              isOfficial
+                ? "bg-[#0e7c9b] text-white shadow-xs"
+                : "text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            <MapIcon className="size-3.5" />
+            Plan Officiel
+          </button>
+        </div>
+      </div>
+
       {/* Attribution */}
-      <p className="pointer-events-none absolute bottom-[74px] left-3 z-10 rounded-md bg-white/75 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 backdrop-blur-sm">
-        {base === "sat"
-          ? "Satellite Copernicus / EOX · © OpenStreetMap"
-          : "Plan Ski · Relief © OpenTopoMap, © OpenStreetMap"}
+      <p
+        className={`pointer-events-none absolute bottom-[74px] left-3 z-10 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium backdrop-blur-sm ${
+          isOfficial ? "bg-[#0b1f3a]/80 text-white/90" : "bg-white/75 text-slate-700"
+        }`}
+      >
+        {isOfficial
+          ? "Plan officiel Isola 2000 · position GPS calibrée"
+          : base === "sat"
+            ? "Satellite Copernicus / EOX · © OpenStreetMap"
+            : "Plan Ski · Relief © OpenTopoMap, © OpenStreetMap"}
       </p>
     </div>
   );
