@@ -1,3 +1,4 @@
+import { LiftIcon } from "@/components/route-icons";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
@@ -175,7 +176,8 @@ export function DetailSheet({
                 </span>
               )}
               {item.kind === "lift" && (
-                <span className="inline-flex items-center rounded-full bg-[#0b1f3a] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#0b1f3a] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  <LiftIcon aerialway={item.aerialway} className="size-3.5 text-[#7dd3fc]" />
                   {spec?.shortCode ?? liftLabel(item.aerialway)}
                 </span>
               )}

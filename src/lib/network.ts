@@ -14,6 +14,8 @@ export type RouteOptions = {
   closedSegmentIds?: ReadonlySet<string>;
   /** Default true: closed segments are excluded from the route. */
   avoidClosed?: boolean;
+  /** Segment ids the skier chose to avoid ("Éviter" on a route step). Always excluded. */
+  avoidedSegmentIds?: ReadonlySet<string>;
 };
 
 export const CLOSED_ROUTE_REASON =
@@ -95,7 +97,23 @@ export type RouteLeg = {
 
 export type RoutePlan =
   | ({ ok: true; alt: RouteLeg | null } & RouteLeg)
-  | { ok: false; reason: string; blockedByClosures?: boolean };
+  | { ok: false; reason: string; blockedByClosures?: boolean; blockedByAvoided?: boolean };
+
+export const AVOIDED_ROUTE_REASON = "Aucun autre chemin sans ces étapes";
+
+/**
+ * All segment ids belonging to the same piste/lift as `segId` (same kind + name),
+ * so avoiding one step also avoids the other segments of that piste or lift.
+ */
+export function relatedSegmentIds(segId: string): string[] {
+  const seg = byId.get(segId);
+  if (!seg) return [segId];
+  if (seg.kind === "link" || !seg.name) return [segId];
+  const ids = resort.segments
+    .filter((s) => s.kind === seg.kind && s.name === seg.name)
+    .map((s) => s.id);
+  return ids.includes(segId) ? ids : [segId, ...ids];
+}
 
 export type Match = {
   segId: string;
@@ -676,13 +694,34 @@ export function planRoute(
 ): RoutePlan {
   const closedIds = options?.closedSegmentIds;
   const avoidClosed = (options?.avoidClosed ?? true) && !!closedIds && closedIds.size > 0;
-  if (!avoidClosed) return planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
-  const plan = planRouteCore(fromLon, fromLat, toLon, toLat, options, closedIds!);
+  const closedOnly: ReadonlySet<string> | null = avoidClosed ? closedIds! : null;
+  const avoided = options?.avoidedSegmentIds;
+  const hasAvoided = !!avoided && avoided.size > 0;
+
+  if (!hasAvoided) {
+    if (!avoidClosed) return planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
+    const plan = planRouteCore(fromLon, fromLat, toLon, toLat, options, closedOnly);
+    if (plan.ok) return plan;
+    // Only blame closures when a route exists once closed segments are allowed again.
+    const relaxed = planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
+    if (relaxed.ok) return { ok: false, reason: CLOSED_ROUTE_REASON, blockedByClosures: true };
+    return plan;
+  }
+
+  const blocked = new Set<string>(avoided);
+  if (closedOnly) for (const id of closedOnly) blocked.add(id);
+  const plan = planRouteCore(fromLon, fromLat, toLon, toLat, options, blocked);
   if (plan.ok) return plan;
-  // Only blame closures when a route exists once closed segments are allowed again.
-  const relaxed = planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
-  if (relaxed.ok) return { ok: false, reason: CLOSED_ROUTE_REASON, blockedByClosures: true };
-  return plan;
+  // Blame the skier's exclusions only when a route exists without them (closures still respected).
+  const withoutAvoided = planRouteCore(fromLon, fromLat, toLon, toLat, options, closedOnly);
+  if (withoutAvoided.ok) {
+    return { ok: false, reason: AVOIDED_ROUTE_REASON, blockedByAvoided: true };
+  }
+  if (closedOnly) {
+    const relaxed = planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
+    if (relaxed.ok) return { ok: false, reason: CLOSED_ROUTE_REASON, blockedByClosures: true };
+  }
+  return withoutAvoided;
 }
 
 function planRouteCore(
