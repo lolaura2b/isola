@@ -1,3 +1,4 @@
+import { sanitizeAvatarId } from "./avatars.ts";
 import type { Sql } from "./db.ts";
 import type {
   QuickPingKind,
@@ -74,6 +75,7 @@ type MemberRow = {
   session_code: string;
   token: string;
   name: string;
+  avatar?: string | null;
   color_index: number;
   role: string;
   lon: number | null;
@@ -121,6 +123,7 @@ function mapMember(row: MemberRow): SessionMember {
   return {
     id: row.id,
     name: row.name,
+    avatar: sanitizeAvatarId(row.avatar ?? null),
     colorIndex: Number(row.color_index) || 0,
     role: row.role === "admin" ? "admin" : "member",
     lon: row.lon == null ? null : Number(row.lon),
@@ -219,9 +222,10 @@ export async function getSessionPreview(sql: Sql, rawCode: string) {
   };
 }
 
-export async function createSession(sql: Sql, input: { name: string }) {
+export async function createSession(sql: Sql, input: { name: string; avatar?: string | null }) {
   await pruneExpiredSessions(sql);
   const name = sanitizeSkierName(input.name);
+  const avatar = sanitizeAvatarId(input.avatar ?? null);
   const memberId = randomId("sk");
   const token = randomToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 3600 * 1000).toISOString();
@@ -245,8 +249,8 @@ export async function createSession(sql: Sql, input: { name: string }) {
   `;
 
   await sql`
-    INSERT INTO ski_members (id, session_code, token, name, color_index, role)
-    VALUES (${memberId}, ${code}, ${token}, ${name}, 0, 'admin')
+    INSERT INTO ski_members (id, session_code, token, name, avatar, color_index, role)
+    VALUES (${memberId}, ${code}, ${token}, ${name}, ${avatar}, 0, 'admin')
   `;
 
   return {
@@ -254,16 +258,18 @@ export async function createSession(sql: Sql, input: { name: string }) {
     memberId,
     token,
     name,
+    avatar,
     role: "admin" as SessionRole,
     colorIndex: 0,
     expiresAt,
   };
 }
 
-export async function joinSession(sql: Sql, input: { code: string; name: string }) {
+export async function joinSession(sql: Sql, input: { code: string; name: string; avatar?: string | null }) {
   await pruneExpiredSessions(sql);
   const session = await requireActiveSession(sql, input.code);
   const name = sanitizeSkierName(input.name);
+  const avatar = sanitizeAvatarId(input.avatar ?? null);
 
   const active = await sql<{ id: string; color_index: number }>`
     SELECT id, color_index
@@ -291,8 +297,8 @@ export async function joinSession(sql: Sql, input: { code: string; name: string 
   const token = randomToken();
 
   await sql`
-    INSERT INTO ski_members (id, session_code, token, name, color_index, role)
-    VALUES (${memberId}, ${session.code}, ${token}, ${name}, ${colorIndex}, 'member')
+    INSERT INTO ski_members (id, session_code, token, name, avatar, color_index, role)
+    VALUES (${memberId}, ${session.code}, ${token}, ${name}, ${avatar}, ${colorIndex}, 'member')
   `;
 
   return {
@@ -300,6 +306,7 @@ export async function joinSession(sql: Sql, input: { code: string; name: string 
     memberId,
     token,
     name,
+    avatar,
     role: "member" as SessionRole,
     colorIndex,
     expiresAt: isoString(session.expires_at),
@@ -378,6 +385,8 @@ export async function syncSession(
     serverTime: new Date().toISOString(),
     me: {
       id: member.id,
+      name: member.name,
+      avatar: sanitizeAvatarId(member.avatar ?? null),
       role: member.role === "admin" ? "admin" : "member",
       colorIndex: Number(member.color_index) || 0,
     },
@@ -444,6 +453,42 @@ export async function sendMessage(
     RETURNING id, member_id, member_name, color_index, body, created_at
   `;
   return mapMessage(rows[0]);
+}
+
+export async function updateMemberProfile(
+  sql: Sql,
+  input: {
+    code: string;
+    memberId: string;
+    token: string;
+    name?: string;
+    avatar?: string | null;
+  },
+) {
+  const session = await requireActiveSession(sql, input.code);
+  const member = await requireAuthMember(sql, session.code, input.memberId, input.token);
+
+  const nextName = input.name !== undefined ? sanitizeSkierName(input.name) : member.name;
+  const nextAvatar =
+    input.avatar !== undefined
+      ? sanitizeAvatarId(input.avatar)
+      : sanitizeAvatarId(member.avatar ?? null);
+
+  await sql`
+    UPDATE ski_members
+    SET name = ${nextName},
+        avatar = ${nextAvatar},
+        last_seen_at = NOW()
+    WHERE id = ${member.id}
+  `;
+
+  return {
+    id: member.id,
+    name: nextName,
+    avatar: nextAvatar,
+    role: (member.role === "admin" ? "admin" : "member") as SessionRole,
+    colorIndex: Number(member.color_index) || 0,
+  };
 }
 
 export async function kickMember(
@@ -536,13 +581,32 @@ export async function handleSessionsRequest(request: Request, getSqlFn: () => Pr
 
     switch (payload.action) {
       case "create": {
-        const res = await createSession(sql, { name: String(payload.name ?? "") });
+        const res = await createSession(sql, {
+          name: String(payload.name ?? ""),
+          avatar: typeof payload.avatar === "string" ? payload.avatar : null,
+        });
         return json(res, 201);
       }
       case "join": {
         const res = await joinSession(sql, {
           code: String(payload.code ?? ""),
           name: String(payload.name ?? ""),
+          avatar: typeof payload.avatar === "string" ? payload.avatar : null,
+        });
+        return json(res);
+      }
+      case "profile": {
+        const res = await updateMemberProfile(sql, {
+          code: String(payload.code ?? ""),
+          memberId: String(payload.memberId ?? ""),
+          token: String(payload.token ?? ""),
+          name: typeof payload.name === "string" ? payload.name : undefined,
+          avatar:
+            payload.avatar === null
+              ? null
+              : typeof payload.avatar === "string"
+                ? payload.avatar
+                : undefined,
         });
         return json(res);
       }

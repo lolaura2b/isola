@@ -14,6 +14,7 @@ import {
   sendMessage,
   sendPing,
   syncSession,
+  updateMemberProfile,
 } from "./sessions.server.ts";
 
 let sql: Sql;
@@ -40,8 +41,10 @@ function makePgliteSql(pg: PGlite): Sql {
 describe("sessions.server (PGlite)", () => {
   before(async () => {
     const pg = new PGlite();
-    const schema = readFileSync(new URL("../../migrations/0001_ski_sessions.sql", import.meta.url), "utf8");
-    await pg.exec(schema);
+    const schema1 = readFileSync(new URL("../../migrations/0001_ski_sessions.sql", import.meta.url), "utf8");
+    const schema2 = readFileSync(new URL("../../migrations/0002_member_avatar.sql", import.meta.url), "utf8");
+    await pg.exec(schema1);
+    await pg.exec(schema2);
     sql = makePgliteSql(pg);
   });
 
@@ -167,5 +170,36 @@ describe("sessions.server (PGlite)", () => {
       gpsActive: false,
     });
     assert.equal(synced.me.role, "admin");
+  });
+
+  it("supports optional avatar on create/join and live profile rename + avatar update", async () => {
+    const admin = await createSession(sql, { name: "JR", avatar: "fox" });
+    assert.equal(admin.avatar, "fox");
+
+    // Backward-compatible join without avatar
+    const friend = await joinSession(sql, { code: admin.code, name: "Skieur" });
+    assert.equal(friend.avatar, null);
+
+    // Friend renames self & picks avatar live
+    const updated = await updateMemberProfile(sql, {
+      code: admin.code,
+      memberId: friend.memberId,
+      token: friend.token,
+      name: "Laura",
+      avatar: "penguin",
+    });
+    assert.equal(updated.name, "Laura");
+    assert.equal(updated.avatar, "penguin");
+
+    // Admin sees updated name & avatar immediately on next sync
+    const s = await syncSession(sql, {
+      code: admin.code,
+      memberId: admin.memberId,
+      token: admin.token,
+      gpsActive: false,
+    });
+    const laura = s.members.find((m) => m.id === friend.memberId)!;
+    assert.equal(laura.name, "Laura");
+    assert.equal(laura.avatar, "penguin");
   });
 });

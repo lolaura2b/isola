@@ -23,6 +23,7 @@ function loadStoredCreds(): SessionCredentials | null {
         memberId: parsed.memberId,
         token: parsed.token,
         name: parsed.name,
+        avatar: typeof parsed.avatar === "string" ? parsed.avatar : null,
         role: parsed.role === "admin" ? "admin" : "member",
         colorIndex: typeof parsed.colorIndex === "number" ? parsed.colorIndex : 0,
       };
@@ -121,8 +122,21 @@ export function useSkiSession(options: {
         setSyncStatus("live");
         setError(null);
 
-        if (data.me.role !== active.role || data.me.colorIndex !== active.colorIndex) {
-          const updated = { ...active, role: data.me.role, colorIndex: data.me.colorIndex };
+        const meName = data.me.name ?? active.name;
+        const meAvatar = data.me.avatar !== undefined ? data.me.avatar : (active.avatar ?? null);
+        if (
+          data.me.role !== active.role ||
+          data.me.colorIndex !== active.colorIndex ||
+          meName !== active.name ||
+          meAvatar !== (active.avatar ?? null)
+        ) {
+          const updated = {
+            ...active,
+            name: meName,
+            avatar: meAvatar,
+            role: data.me.role,
+            colorIndex: data.me.colorIndex,
+          };
           setCreds(updated);
           saveStoredCreds(updated);
         }
@@ -198,11 +212,15 @@ export function useSkiSession(options: {
   }, [creds, options.gpsActive, syncNow]);
 
   const create = useCallback(
-    async (name: string) => {
+    async (name: string, avatar?: string | null) => {
       setBusy(true);
       setError(null);
       try {
-        const res = await postSession<SessionCredentials>({ action: "create", name });
+        const res = await postSession<SessionCredentials>({
+          action: "create",
+          name,
+          ...(avatar ? { avatar } : {}),
+        });
         initializedFeedRef.current = false;
         seenMsgIdsRef.current.clear();
         seenPingIdsRef.current.clear();
@@ -219,11 +237,16 @@ export function useSkiSession(options: {
     [],
   );
 
-  const join = useCallback(async (code: string, name: string) => {
+  const join = useCallback(async (code: string, name: string, avatar?: string | null) => {
     setBusy(true);
     setError(null);
     try {
-      const res = await postSession<SessionCredentials>({ action: "join", code, name });
+      const res = await postSession<SessionCredentials>({
+        action: "join",
+        code,
+        name,
+        ...(avatar ? { avatar } : {}),
+      });
       initializedFeedRef.current = false;
       seenMsgIdsRef.current.clear();
       seenPingIdsRef.current.clear();
@@ -299,6 +322,47 @@ export function useSkiSession(options: {
     [creds, options.latestFixRef],
   );
 
+  const updateProfile = useCallback(
+    async (input: { name?: string; avatar?: string | null }) => {
+      if (!creds) return null;
+      try {
+        const res = await postSession<{
+          id: string;
+          name: string;
+          avatar: string | null;
+          role: "admin" | "member";
+          colorIndex: number;
+        }>({
+          action: "profile",
+          code: creds.code,
+          memberId: creds.memberId,
+          token: creds.token,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+        });
+        const updated: SessionCredentials = {
+          ...creds,
+          name: res.name,
+          avatar: res.avatar,
+          role: res.role,
+          colorIndex: res.colorIndex,
+        };
+        setCreds(updated);
+        saveStoredCreds(updated);
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.id === creds.memberId ? { ...m, name: res.name, avatar: res.avatar } : m,
+          ),
+        );
+        return res;
+      } catch (err) {
+        setError((err as Error).message);
+        return null;
+      }
+    },
+    [creds],
+  );
+
   const sendMessage = useCallback(
     async (body: string) => {
       if (!creds || !body.trim()) return false;
@@ -338,6 +402,7 @@ export function useSkiSession(options: {
     kick,
     sendPing,
     sendMessage,
+    updateProfile,
     syncNow,
   };
 }

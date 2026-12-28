@@ -5,6 +5,7 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  Pencil,
   QrCode,
   Radio,
   Send,
@@ -13,6 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { SKIER_AVATARS, skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
 import { formatKmh } from "@/lib/geo";
 import { formatAltitude, locateSkierOnDomain } from "@/lib/friend-status";
 import { generateQrSvgDataUrl } from "@/lib/qr";
@@ -26,6 +28,41 @@ import {
   type SessionPing,
 } from "@/lib/sessions-types";
 import { SKIER_BG, normalizeCode } from "@/lib/ski";
+import { useSheetDrag } from "@/lib/use-sheet-drag";
+
+function AvatarPicker({
+  value,
+  onChange,
+}: {
+  value: AvatarId | null;
+  onChange: (next: AvatarId | null) => void;
+}) {
+  return (
+    <div className="grid grid-cols-5 gap-1.5">
+      {SKIER_AVATARS.map((av) => {
+        const selected = value === av.id;
+        return (
+          <button
+            key={av.id}
+            type="button"
+            onClick={() => onChange(selected ? null : av.id)}
+            aria-pressed={selected}
+            className={`flex flex-col items-center justify-center rounded-xl border px-1 py-1.5 transition active:scale-95 ${
+              selected
+                ? "border-[#0ea5e9] bg-[#e0f2fe] ring-2 ring-[#0ea5e9]/30"
+                : "border-slate-200 bg-white hover:border-slate-300"
+            }`}
+          >
+            <span className="text-xl leading-none">{av.emoji}</span>
+            <span className="mt-1 truncate text-[10px] font-semibold text-slate-700">
+              {av.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function FriendsSheet({
   creds,
@@ -38,10 +75,13 @@ export function FriendsSheet({
   unreadChat,
   initialJoinCode,
   defaultName,
+  defaultAvatar,
   gpsActive,
+  resolveName,
   onEnableGps,
   onCreate,
   onJoin,
+  onUpdateProfile,
   onLeave,
   onKick,
   onSendPing,
@@ -62,10 +102,13 @@ export function FriendsSheet({
   unreadChat: number;
   initialJoinCode: string;
   defaultName: string;
+  defaultAvatar: AvatarId | null;
   gpsActive: boolean;
+  resolveName?: (memberId: string, fallbackName: string) => string;
   onEnableGps: () => void;
-  onCreate: (name: string) => Promise<unknown>;
-  onJoin: (code: string, name: string) => Promise<unknown>;
+  onCreate: (name: string, avatar?: AvatarId | null) => Promise<unknown>;
+  onJoin: (code: string, name: string, avatar?: AvatarId | null) => Promise<unknown>;
+  onUpdateProfile?: (input: { name?: string; avatar?: AvatarId | null }) => Promise<unknown>;
   onLeave: () => Promise<void>;
   onKick: (targetId: string) => Promise<void>;
   onSendPing: (kind: QuickPingKind, label: string) => Promise<boolean>;
@@ -77,6 +120,7 @@ export function FriendsSheet({
   onClose: () => void;
 }) {
   const [name, setName] = useState(defaultName);
+  const [avatar, setAvatar] = useState<AvatarId | null>(defaultAvatar);
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [tab, setTab] = useState<"skiers" | "chat">("skiers");
   const [showQr, setShowQr] = useState(false);
@@ -84,12 +128,30 @@ export function FriendsSheet({
   const [chatText, setChatText] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
   const [pingFeedback, setPingFeedback] = useState<string | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileName, setProfileName] = useState(creds?.name ?? defaultName);
+  const [profileAvatar, setProfileAvatar] = useState<AvatarId | null>(
+    (creds?.avatar as AvatarId | null | undefined) ?? defaultAvatar,
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileSavedToast, setProfileSavedToast] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const { dragStyle, dragHandlers } = useSheetDrag({
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
     if (initialJoinCode) setJoinCode(initialJoinCode);
   }, [initialJoinCode]);
+
+  useEffect(() => {
+    if (creds) {
+      setProfileName(creds.name);
+      setProfileAvatar((creds.avatar as AvatarId | null | undefined) ?? defaultAvatar);
+    }
+  }, [creds, defaultAvatar]);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -116,6 +178,9 @@ export function FriendsSheet({
     if (!showQr || !inviteUrl) return "";
     return generateQrSvgDataUrl(inviteUrl);
   }, [showQr, inviteUrl]);
+
+  const displayNameOf = (memberId: string, fallbackName: string) =>
+    resolveName ? resolveName(memberId, fallbackName) : fallbackName;
 
   const handleCopyInvite = async () => {
     if (!inviteUrl) return;
@@ -162,11 +227,41 @@ export function FriendsSheet({
     setSendingMsg(false);
   };
 
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateProfile || savingProfile) return;
+    setSavingProfile(true);
+    try {
+      const res = await onUpdateProfile({
+        name: profileName.trim() || "Skieur",
+        avatar: profileAvatar,
+      });
+      if (res) {
+        setEditingProfile(false);
+        setProfileSavedToast(true);
+        window.setTimeout(() => setProfileSavedToast(false), 2200);
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const meMember = creds ? members.find((m) => m.id === creds.memberId) : null;
+  const meDisplayName = meMember?.name ?? creds?.name ?? defaultName;
+  const meAvatar = (meMember?.avatar ?? creds?.avatar ?? defaultAvatar) as AvatarId | null;
+  const meGlyph = skierBadgeGlyph(meDisplayName, meAvatar);
+
   return (
-    <div className="pointer-events-auto mx-auto flex max-h-[78dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md">
-      {/* Header */}
-      <div className="shrink-0 px-4 pt-3 pb-2">
-        <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
+    <div
+      style={dragStyle}
+      className="pointer-events-auto mx-auto flex max-h-[82dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+    >
+      {/* Draggable Header */}
+      <div
+        {...dragHandlers}
+        className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+      >
+        <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="flex size-9 items-center justify-center rounded-2xl bg-[#0ea5e9]/12 text-[#0ea5e9]">
@@ -219,10 +314,28 @@ export function FriendsSheet({
               />
             </div>
 
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-600">
+                  Ton avatar sur la carte
+                </label>
+                {avatar && (
+                  <button
+                    type="button"
+                    onClick={() => setAvatar(null)}
+                    className="text-[11px] font-semibold text-slate-400 hover:text-slate-600"
+                  >
+                    Initiale simple
+                  </button>
+                )}
+              </div>
+              <AvatarPicker value={avatar} onChange={setAvatar} />
+            </div>
+
             <button
               type="button"
               disabled={busy}
-              onClick={() => void onCreate(name || "Skieur")}
+              onClick={() => void onCreate(name || "Skieur", avatar)}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] px-4 py-3.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-50"
             >
               <Radio className="size-4 text-emerald-400" />
@@ -238,7 +351,7 @@ export function FriendsSheet({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (joinCode.length === 4) void onJoin(joinCode, name || "Skieur");
+                if (joinCode.length === 4) void onJoin(joinCode, name || "Skieur", avatar);
               }}
               className="flex gap-2"
             >
@@ -322,6 +435,87 @@ export function FriendsSheet({
                 </div>
               )}
             </div>
+
+            {/* Live Self Profile Card (Edit name + avatar anytime) */}
+            {onUpdateProfile && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-[0_1px_2px_rgba(15,29,42,0.03)]">
+                {!editingProfile ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-white shadow-xs ${
+                          SKIER_BG[creds.colorIndex % SKIER_BG.length]
+                        } ${meGlyph.isEmoji ? "text-lg" : "text-sm font-bold"}`}
+                      >
+                        {meGlyph.text}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900">
+                          {meDisplayName}{" "}
+                          <span className="font-normal text-slate-500">(mon profil)</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {profileSavedToast
+                            ? "Profil mis à jour pour le groupe !"
+                            : "Modifie ton prénom ou ton avatar en direct"}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileName(meDisplayName);
+                        setProfileAvatar(meAvatar);
+                        setEditingProfile(true);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#0ea5e9] hover:text-[#0369a1] active:scale-95"
+                    >
+                      <Pencil className="size-3.5" />
+                      Modifier
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveProfile} className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">Mon profil live</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfile(false)}
+                        aria-label="Annuler"
+                        className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                      >
+                        <X className="size-4" />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      maxLength={22}
+                      placeholder="Ton prénom"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
+                    />
+                    <AvatarPicker value={profileAvatar} onChange={setProfileAvatar} />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfile(false)}
+                        className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-600"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingProfile}
+                        className="flex-1 rounded-xl bg-[#0b1f3a] py-2 text-xs font-bold text-white active:scale-[0.98] disabled:opacity-50"
+                      >
+                        {savingProfile ? "Enregistrement…" : "Enregistrer"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
 
             {/* GPS prompt if off */}
             {!gpsActive && (
@@ -417,7 +611,9 @@ export function FriendsSheet({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                                 <span>{emoji}</span>
-                                <span className="truncate">{ping.memberName}</span>
+                                <span className="truncate">
+                                  {displayNameOf(ping.memberId, ping.memberName)}
+                                </span>
                                 <span className="font-normal text-slate-600">· {ping.label}</span>
                               </div>
                               {ping.segName && (
@@ -440,6 +636,8 @@ export function FriendsSheet({
                   <div className="space-y-1.5">
                     {members.map((m) => {
                       const isMe = m.id === creds.memberId;
+                      const mDisplayName = isMe ? m.name : displayNameOf(m.id, m.name);
+                      const mGlyph = skierBadgeGlyph(mDisplayName, m.avatar);
                       const rel = formatRelativeTime(m.lastFixAt, nowMs);
                       const hasPos = m.lon != null && m.lat != null;
                       const liveLocation = hasPos
@@ -462,16 +660,18 @@ export function FriendsSheet({
                             className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                           >
                             <span
-                              className={`flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ${
+                              className={`flex size-10 shrink-0 items-center justify-center rounded-full text-white shadow-xs ${
                                 SKIER_BG[m.colorIndex % SKIER_BG.length]
-                              } ${rel.stale ? "opacity-65" : ""}`}
+                              } ${mGlyph.isEmoji ? "text-xl" : "text-sm font-bold"} ${
+                                rel.stale ? "opacity-65" : ""
+                              }`}
                             >
-                              {m.name.slice(0, 1).toUpperCase()}
+                              {mGlyph.text}
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
                                 <span className="truncate text-sm font-semibold text-slate-950">
-                                  {m.name} {isMe ? "(toi)" : ""}
+                                  {mDisplayName} {isMe ? "(toi)" : ""}
                                 </span>
                                 {m.role === "admin" && (
                                   <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
@@ -505,7 +705,7 @@ export function FriendsSheet({
                               <button
                                 type="button"
                                 onClick={() => onLocateMember(m)}
-                                aria-label={`Voir ${m.name} sur la carte`}
+                                aria-label={`Voir ${mDisplayName} sur la carte`}
                                 className="flex size-8 items-center justify-center rounded-xl bg-slate-100 text-slate-700 active:scale-95"
                               >
                                 <MapPin className="size-4" />
@@ -515,7 +715,7 @@ export function FriendsSheet({
                               <button
                                 type="button"
                                 onClick={() => void onKick(m.id)}
-                                aria-label={`Retirer ${m.name}`}
+                                aria-label={`Retirer ${mDisplayName}`}
                                 className="flex size-8 items-center justify-center rounded-xl bg-red-50 text-red-600 active:scale-95"
                               >
                                 <UserMinus className="size-4" />
@@ -559,7 +759,7 @@ export function FriendsSheet({
                           className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}
                         >
                           <span className="mb-0.5 px-1 text-[10px] font-medium text-slate-400">
-                            {isMe ? "Toi" : msg.memberName} · {timeStr}
+                            {isMe ? "Toi" : displayNameOf(msg.memberId, msg.memberName)} · {timeStr}
                           </span>
                           <div
                             className={`max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${
