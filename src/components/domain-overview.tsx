@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { CableCar, CloudSun, MountainSnow, Snowflake, TriangleAlert, Wind } from "lucide-react";
+import { CableCar, CloudSun, MountainSnow, RefreshCw, Snowflake, TriangleAlert, Wind } from "lucide-react";
 import { bulletinTimeLabel, domainOpenCounts } from "@/lib/domain-status";
 import type { DomainFilter } from "@/lib/domain-helpers";
 import type { OpenCount, PisteColor } from "@/lib/lumiplan-status";
@@ -7,6 +7,8 @@ import type { ResortStatusPayload } from "@/lib/resort-status-client";
 
 type Props = {
   status: ResortStatusPayload | null;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   filter: DomainFilter;
   color: PisteColor | null;
   onColor: (color: PisteColor) => void;
@@ -74,7 +76,15 @@ const WIND_SHORT: Record<string, string> = {
 
 const fr = (n: number) => n.toString().replace(".", ",");
 
-export function DomainOverview({ status, filter, color, onColor, onFilter }: Props) {
+export function DomainOverview({
+  status,
+  onRefresh,
+  refreshing = false,
+  filter,
+  color,
+  onColor,
+  onFilter,
+}: Props) {
   const counts = domainOpenCounts(status);
   const summary = status?.summary;
   const rings = [
@@ -184,10 +194,29 @@ export function DomainOverview({ status, filter, color, onColor, onFilter }: Pro
               ? "Ouvertes / total · données partielles"
               : "Ouvertes / total"}
         </span>
-        {time && (
-          <span title={status?.updatedAtLabel ?? undefined}>
-            Bulletin officiel · {time}
-            {status?.stale ? " · non actualisé" : ""}
+        {(time || onRefresh) && (
+          <span className="flex shrink-0 items-center gap-1">
+            {time && (
+              <span title={status?.updatedAtLabel ?? undefined}>
+                Bulletin officiel · {time}
+                {status?.stale ? " · non actualisé" : ""}
+              </span>
+            )}
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={refreshing}
+                aria-label="Actualiser l'état du domaine"
+                title="Actualiser l'état du domaine"
+                className="-my-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-2 focus-visible:outline-sky-600 disabled:cursor-default"
+              >
+                <RefreshCw
+                  className={`size-3 ${refreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
           </span>
         )}
       </div>

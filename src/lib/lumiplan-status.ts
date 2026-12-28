@@ -11,7 +11,7 @@ import resortFile from "../data/resort.json" with { type: "json" };
 export const LUMIPLAN_SOURCE_URL =
   "https://bulletinv3.lumiplan.pro/bulletin.php?station=isola-2000&lang=fr&isSoir=false";
 
-export const RESORT_STATUS_TTL_MS = 3 * 60 * 1000;
+export const RESORT_STATUS_TTL_MS = 30 * 60 * 1000;
 export const LUMIPLAN_FETCH_TIMEOUT_MS = 7000;
 
 export type LiveStatus = "open" | "closed" | "scheduled" | "delayed";
@@ -453,7 +453,7 @@ const EMPTY_SUMMARY: ResortStatusSummary = {
 };
 
 /**
- * Returns the live status with a 3-minute in-memory cache. On Lumiplan errors the
+ * Returns the live status with a 30-minute in-memory cache. On Lumiplan errors the
  * last good bulletin is served with `stale: true`; if nothing was ever fetched,
  * an empty (all "unknown") payload is returned so the app never breaks.
  */

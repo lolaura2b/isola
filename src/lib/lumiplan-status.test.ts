@@ -163,7 +163,7 @@ describe("lumiplan-status: mapping to resort.json segments", () => {
 });
 
 describe("lumiplan-status: server cache", () => {
-  it("caches for 3 minutes and serves stale data when Lumiplan fails", async () => {
+  it("caches for 30 minutes and serves stale data when Lumiplan fails", async () => {
     resetResortStatusCache();
     let calls = 0;
     let fail = false;
@@ -180,11 +180,16 @@ describe("lumiplan-status: server cache", () => {
     assert.equal(a.stale, undefined);
     assert.ok(Object.keys(a.segments).length > 50);
 
+    assert.equal(RESORT_STATUS_TTL_MS, 30 * 60 * 1000);
     t += 60_000;
     await getResortStatus({ fetchImpl, now });
     assert.equal(calls, 1, "within TTL the cache is reused");
 
-    t += RESORT_STATUS_TTL_MS;
+    t += 29 * 60 * 1000 - 1;
+    await getResortStatus({ fetchImpl, now });
+    assert.equal(calls, 1, "just before 30 minutes the cache is reused");
+
+    t += 1;
     fail = true;
     const stale = await getResortStatus({ fetchImpl, now });
     assert.equal(calls, 2);
