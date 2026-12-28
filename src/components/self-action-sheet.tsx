@@ -218,13 +218,8 @@ export function SelfActionSheet({
     try {
       const res = await onSaveProfile({ name: draftName, avatar: draftAvatar });
       setEditing(false);
-      setSavedMsg(
-        res && res.synced === false
-          ? "Profil enregistré sur ton téléphone (synchro groupe impossible pour l'instant)"
-          : inSession
-            ? "Profil enregistré et partagé avec le groupe !"
-            : "Profil enregistré !",
-      );
+      void res;
+      setSavedMsg("Profil enregistré !");
     } finally {
       setSaving(false);
     }
@@ -380,10 +375,7 @@ export function SelfActionSheet({
               <div className="min-w-0">
                 <p className="text-sm font-bold text-[#0b1f3a]">Mon profil</p>
                 <p className={`text-[11px] ${savedMsg ? "font-semibold text-emerald-700" : "text-[#64748b]"}`}>
-                  {savedMsg ??
-                    (inSession
-                      ? "Ton prénom et ton avatar, visibles par ton groupe"
-                      : "Ton prénom et ton avatar, gardés sur ton téléphone")}
+                  {savedMsg ?? "Prénom et avatar"}
                 </p>
               </div>
               <button
