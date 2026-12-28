@@ -16,9 +16,11 @@ import {
   Utensils,
   X,
   Trash2,
+  UserRound,
 } from "lucide-react";
 import { DetailSheet } from "@/components/detail-sheet";
 import { FriendActionSheet } from "@/components/friend-action-sheet";
+import { SelfActionSheet } from "@/components/self-action-sheet";
 import { FriendsSheet } from "@/components/friends-sheet";
 import { GlacierLogo } from "@/components/glacier-logo";
 import { RoutePlannerCard, type RouteEndpoint } from "@/components/route-planner-card";
@@ -72,7 +74,9 @@ import {
   normalizeCode,
   poiLabel,
 } from "@/lib/ski";
-import { loadSavedAvatar, saveSavedAvatar, type AvatarId } from "@/lib/avatars";
+import { skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
+import { AvatarFace } from "@/components/avatar-face";
+import { loadSelfProfile, saveSelfProfile, type SelfProfile } from "@/lib/self-profile";
 import {
   aliasKey,
   loadFriendAliases,
@@ -102,7 +106,8 @@ type Sheet =
   | { kind: "friends" }
   | { kind: "outing" }
   | { kind: "detail"; item: CatalogItem }
-  | { kind: "friend"; memberId: string };
+  | { kind: "friend"; memberId: string }
+  | { kind: "self" };
 
 type LiveFix = MapFix & { ts: number; speed: number; ele: number | null; segId?: string };
 
@@ -131,7 +136,7 @@ type OutingState = {
 };
 
 const OUTING_STORAGE_KEY = "isola-piste-outing-v1";
-const NAME_STORAGE_KEY = "isola-piste-name-v1";
+
 
 const EMPTY_OUTING: OutingState = {
   active: false,
@@ -157,11 +162,11 @@ function loadOuting(): OutingState {
   }
 }
 
-function loadSavedName(): string {
+function loadInitialSelfProfile(): SelfProfile {
   try {
-    return localStorage.getItem(NAME_STORAGE_KEY) || "";
+    return loadSelfProfile();
   } catch {
-    return "";
+    return { name: "", avatar: null };
   }
 }
 
@@ -312,12 +317,13 @@ export function SkiApp() {
 
   // Invite ?join=CODE support
   const [initialJoinCode, setInitialJoinCode] = useState("");
-  const [savedName, setSavedName] = useState(() =>
-    typeof window !== "undefined" ? loadSavedName() : "",
-  );
-  const [savedAvatar, setSavedAvatar] = useState<AvatarId | null>(() =>
-    typeof window !== "undefined" ? loadSavedAvatar() : null,
-  );
+  // Loaded after mount (not during SSR hydration) so the server and client markup match.
+  const [selfProfile, setSelfProfile] = useState<SelfProfile>({ name: "", avatar: null });
+  useEffect(() => {
+    setSelfProfile(loadInitialSelfProfile());
+  }, []);
+  const savedName = selfProfile.name;
+  const savedAvatar = selfProfile.avatar;
   const [friendAliases, setFriendAliases] = useState<FriendAliasMap>(() =>
     typeof window !== "undefined" ? loadFriendAliases() : {},
   );
@@ -750,6 +756,8 @@ export function SkiApp() {
       } else if (hit.type === "peer") {
         const m = session.members.find((x) => x.id === hit.peerId);
         if (m) openFriendSheet(m);
+      } else if (hit.type === "self") {
+        setSheet({ kind: "self" });
       } else if (hit.type === "ping") {
         const p = session.pings.find((x) => x.id === hit.pingId);
         if (p) {
@@ -847,32 +855,38 @@ export function SkiApp() {
       ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})`
       : "#0ea5e9";
 
+  /** Persists the personal profile locally (new key + legacy mirrors) and updates state. */
+  const persistSelfProfile = (next: { name?: string | null; avatar?: AvatarId | null }): SelfProfile => {
+    const saved = saveSelfProfile({ name: next.name ?? "", avatar: next.avatar ?? null });
+    setSelfProfile(saved);
+    return saved;
+  };
+
+  const handleSaveSelfProfile = async (next: SelfProfile): Promise<{ synced: boolean }> => {
+    const saved = persistSelfProfile(next);
+    if (!session.creds) return { synced: true };
+    const res = await session.updateProfile({
+      name: saved.name || "Skieur",
+      avatar: saved.avatar,
+    });
+    return { synced: Boolean(res) };
+  };
+
+  const openSelfSheet = () => {
+    setSearchFocused(false);
+    setSheet({ kind: "self" });
+  };
+
   const handleCreateSession = async (name: string, avatar?: AvatarId | null) => {
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-      setSavedName(name);
-    } catch {
-      // ignore
-    }
-    const nextAvatar = avatar ?? null;
-    setSavedAvatar(nextAvatar);
-    saveSavedAvatar(nextAvatar);
-    const created = await session.create(name, nextAvatar);
+    persistSelfProfile({ name, avatar: avatar ?? null });
+    const created = await session.create(name, avatar ?? null);
     if (created && !gpsEnabled) setGpsEnabled(true);
     return created;
   };
 
   const handleJoinSession = async (code: string, name: string, avatar?: AvatarId | null) => {
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-      setSavedName(name);
-    } catch {
-      // ignore
-    }
-    const nextAvatar = avatar ?? null;
-    setSavedAvatar(nextAvatar);
-    saveSavedAvatar(nextAvatar);
-    const joined = await session.join(code, name, nextAvatar);
+    persistSelfProfile({ name, avatar: avatar ?? null });
+    const joined = await session.join(code, name, avatar ?? null);
     if (joined && !gpsEnabled) setGpsEnabled(true);
     return joined;
   };
@@ -880,15 +894,10 @@ export function SkiApp() {
   const handleUpdateProfile = async (input: { name?: string; avatar?: AvatarId | null }) => {
     const res = await session.updateProfile(input);
     if (res) {
-      try {
-        localStorage.setItem(NAME_STORAGE_KEY, res.name);
-        setSavedName(res.name);
-      } catch {
-        // ignore
-      }
-      const nextAv = (res.avatar as AvatarId | null) ?? null;
-      setSavedAvatar(nextAv);
-      saveSavedAvatar(nextAv);
+      persistSelfProfile({
+        name: res.name,
+        avatar: (res.avatar as AvatarId | null) ?? null,
+      });
     }
     return res;
   };
@@ -911,6 +920,8 @@ export function SkiApp() {
       <PisteMap
         meFix={meFix}
         meColor={meColor}
+        meAvatar={savedAvatar}
+        meName={savedName}
         follow={follow}
         onFollowToggle={handleFollowToggle}
         onUserInteract={handleUserInteract}
@@ -982,6 +993,25 @@ export function SkiApp() {
             >
               <Navigation className="size-3.5" />
               <span className="hidden xs:inline sm:inline">Trajet</span>
+            </button>
+            <button
+              type="button"
+              onClick={openSelfSheet}
+              aria-label="Mon profil"
+              title="Mon profil"
+              className={`relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 text-xs font-extrabold transition active:scale-95 ${
+                sheet?.kind === "self"
+                  ? "border-[#0369a1] ring-2 ring-[#0ea5e9]/30"
+                  : "border-[#0ea5e9]"
+              } ${savedAvatar ? "bg-white" : "bg-[#e0f2fe] text-[#0369a1]"}`}
+            >
+              {savedAvatar ? (
+                <AvatarFace id={savedAvatar} size={32} />
+              ) : savedName ? (
+                skierBadgeGlyph(savedName, null).text
+              ) : (
+                <UserRound className="size-4.5" />
+              )}
             </button>
           </div>
 
@@ -1248,6 +1278,25 @@ export function SkiApp() {
             />
           );
         })()}
+
+        {sheet?.kind === "self" && (
+          <SelfActionSheet
+            profile={selfProfile}
+            fix={gpsEnabled ? meFix : null}
+            gpsStatus={gpsStatus}
+            outing={outing}
+            resortStatus={resortStatus}
+            inSession={Boolean(session.creds)}
+            onSaveProfile={handleSaveSelfProfile}
+            onInspectFeature={selectCatalogItem}
+            onLocateSelf={() => {
+              if (!meFix) return;
+              setSheet(null);
+              triggerFocus({ point: { lon: meFix.lon, lat: meFix.lat, minZoom: 2.8 }, bottomPad: 80 });
+            }}
+            onClose={() => setSheet(null)}
+          />
+        )}
 
         {sheet?.kind === "domain" && (
           <div
@@ -1561,6 +1610,40 @@ export function SkiApp() {
             </div>
 
             <div className="mt-1.5 space-y-3 overflow-y-auto px-4 pb-5">
+              {/* Mon profil entry (works even when GPS is off) */}
+              <button
+                type="button"
+                onClick={openSelfSheet}
+                className="flex w-full items-center justify-between gap-2 rounded-2xl border border-[#d9e5f2] bg-gradient-to-br from-[#f4f8fc] to-[#eaf4fc] px-3.5 py-3 text-left active:scale-[0.99]"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={`flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#0ea5e9] text-sm font-extrabold ${
+                      savedAvatar ? "bg-white" : "bg-[#e0f2fe] text-[#0369a1]"
+                    }`}
+                  >
+                    {savedAvatar ? (
+                      <AvatarFace id={savedAvatar} size={36} />
+                    ) : savedName ? (
+                      skierBadgeGlyph(savedName, null).text
+                    ) : (
+                      <UserRound className="size-5" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-slate-900">
+                      {savedName ? `${savedName} · Mon profil` : "Mon profil"}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Prénom, avatar et mes stats en direct
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0369a1] shadow-xs">
+                  Ouvrir
+                </span>
+              </button>
+
               {/* Recorder Stats */}
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-2xl bg-slate-50 p-3">
