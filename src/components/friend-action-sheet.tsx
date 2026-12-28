@@ -21,6 +21,7 @@ import { AvatarFace } from "@/components/avatar-face";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import { formatDuration } from "@/lib/geo";
 import { findMidpointMeetups, type MeetupRecommendation } from "@/lib/meetup";
+import { planRoute } from "@/lib/network";
 import {
   distanceBetween,
   formatAltitude,
@@ -116,6 +117,7 @@ export function FriendActionSheet({
   onRenameLocal,
   onLocateFriend,
   onInspectFeature,
+  closedSegmentIds,
   onClose,
 }: {
   friend: SessionMember;
@@ -139,6 +141,8 @@ export function FriendActionSheet({
   onLocateFriend: (friend: SessionMember) => void;
   /** Opens the piste / lift / resto the friend is currently on. */
   onInspectFeature?: (item: CatalogItem) => void;
+  /** Live closed lifts/pistes (official bulletin), avoided by meetup suggestions. */
+  closedSegmentIds?: ReadonlySet<string>;
   onClose: () => void;
 }) {
   const effectiveName = (displayName?.trim() || friend.name).trim();
@@ -191,8 +195,20 @@ export function FriendActionSheet({
 
   const meetups = useMemo(() => {
     if (!showMeetups || !hasPos) return [];
-    return findMidpointMeetups(userPos, { lon: friend.lon!, lat: friend.lat! }, skierLevel, 3);
-  }, [showMeetups, hasPos, userPos, friend.lon, friend.lat, skierLevel]);
+    return findMidpointMeetups(userPos, { lon: friend.lon!, lat: friend.lat! }, skierLevel, 3, {
+      closedSegmentIds,
+    });
+  }, [showMeetups, hasPos, userPos, friend.lon, friend.lat, skierLevel, closedSegmentIds]);
+
+  // Direct route to the friend, avoiding closed lifts/pistes when the live status is known.
+  const directRouteBlocked = useMemo(() => {
+    if (!hasPos || !closedSegmentIds || closedSegmentIds.size === 0) return false;
+    const plan = planRoute(userPos.lon, userPos.lat, friend.lon!, friend.lat!, {
+      level: skierLevel,
+      closedSegmentIds,
+    });
+    return !plan.ok && plan.blockedByClosures === true;
+  }, [hasPos, closedSegmentIds, userPos.lon, userPos.lat, friend.lon, friend.lat, skierLevel]);
 
   const handlePropose = async (spot: MeetupRecommendation) => {
     setSendingSpotId(spot.id);
@@ -465,6 +481,12 @@ export function FriendActionSheet({
         ) : (
           <p className="mt-2.5 rounded-xl bg-[#f4f8fc] px-3 py-2 text-xs text-[#64748b]">
             {firstName} n&apos;a pas encore partagé sa position GPS.
+          </p>
+        )}
+        {directRouteBlocked && (
+          <p className="mt-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-xs font-semibold text-[#b91c1c]">
+            Aucun itinéraire 100 % ouvert vers {firstName} (remontées/pistes fermées). L&apos;itinéraire
+            proposera d&apos;inclure les fermées.
           </p>
         )}
 

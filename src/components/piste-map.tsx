@@ -239,6 +239,7 @@ export function PisteMap({
   focusRequest,
   gpsActive,
   onTap,
+  closedSegIds,
 }: {
   meFix: MapFix | null;
   meColor?: string;
@@ -253,6 +254,8 @@ export function PisteMap({
   focusRequest: FocusRequest | null;
   gpsActive: boolean;
   onTap: (hit: TapHit) => void;
+  /** Segment ids reported closed by the official live bulletin (dimmed on Carte GPS). */
+  closedSegIds?: ReadonlySet<string>;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 390, h: 720 });
@@ -1106,6 +1109,7 @@ export function PisteMap({
         {/* Pistes — crisp white halo/casing + vivid difficulty color */}
         {projected.pistes.map((item) => {
           const isSelected = selectedSet.has(item.seg.id);
+          const isClosed = !isSelected && !!closedSegIds?.has(item.seg.id);
           const color = pisteStrokeColor(item.seg.difficulty);
           const isFreeride = item.seg.difficulty === "freeride";
           return (
@@ -1125,7 +1129,7 @@ export function PisteMap({
                 d={item.path}
                 fill="none"
                 stroke="#ffffff"
-                strokeOpacity={base === "sat" ? 0.92 : 0.96}
+                strokeOpacity={isClosed ? 0.45 : base === "sat" ? 0.92 : 0.96}
                 strokeWidth={px(isSelected ? 7.6 : 5.4)}
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -1133,9 +1137,12 @@ export function PisteMap({
               <path
                 d={item.path}
                 fill="none"
-                stroke={color}
+                stroke={isClosed ? "#94a3b8" : color}
+                strokeOpacity={isClosed ? 0.75 : 1}
                 strokeWidth={px(isSelected ? 4.8 : 3.1)}
-                strokeDasharray={isFreeride ? `${px(6)} ${px(4)}` : undefined}
+                strokeDasharray={
+                  isClosed ? `${px(5)} ${px(4)}` : isFreeride ? `${px(6)} ${px(4)}` : undefined
+                }
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -1146,11 +1153,12 @@ export function PisteMap({
         {/* Lifts — distinct cable style with dark casing, dashed line & station dots */}
         {projected.lifts.map((item) => {
           const isSelected = selectedSet.has(item.seg.id);
+          const isClosed = !isSelected && !!closedSegIds?.has(item.seg.id);
           const isGondola = item.seg.aerialway === "gondola";
           const isChair = item.seg.aerialway === "chair_lift";
           const cableColor = isGondola ? "#0f172a" : isChair ? "#1e293b" : "#334155";
           return (
-            <g key={item.seg.id}>
+            <g key={item.seg.id} opacity={isClosed ? 0.45 : undefined}>
               {isSelected && (
                 <path
                   d={item.path}
@@ -1172,9 +1180,15 @@ export function PisteMap({
               <path
                 d={item.path}
                 fill="none"
-                stroke={cableColor}
+                stroke={isClosed ? "#94a3b8" : cableColor}
                 strokeWidth={px(isSelected ? 3.2 : isGondola ? 2.6 : 2.1)}
-                strokeDasharray={isGondola ? `${px(7)} ${px(3)}` : `${px(4.5)} ${px(3.5)}`}
+                strokeDasharray={
+                  isClosed
+                    ? `${px(2.5)} ${px(4)}`
+                    : isGondola
+                      ? `${px(7)} ${px(3)}`
+                      : `${px(4.5)} ${px(3.5)}`
+                }
                 strokeLinecap="round"
               />
               {/* Base & top station nodes */}

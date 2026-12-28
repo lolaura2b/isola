@@ -22,6 +22,13 @@ import {
   type SkierLevel,
 } from "@/lib/network";
 import { diffBarClass } from "@/lib/ski";
+import {
+  itemLiveStatus,
+  STATUS_LABEL,
+  type LiveStatusOrUnknown,
+  type ResortStatusPayload,
+} from "@/lib/resort-status-client";
+import { StatusBadge, StatusDot } from "@/components/status-badge";
 
 export type RouteEndpoint =
   | { kind: "gps"; label: string }
@@ -47,6 +54,11 @@ export function RoutePlannerCard({
   onLevelChange,
   onToggleAlt,
   onClose,
+  resortStatus,
+  avoidClosed = true,
+  hasClosures = false,
+  onToggleAvoidClosed,
+  onIncludeClosed,
 }: {
   start: RouteEndpoint;
   end: RouteEndpoint | null;
@@ -61,10 +73,25 @@ export function RoutePlannerCard({
   onLevelChange: (level: SkierLevel) => void;
   onToggleAlt: () => void;
   onClose: () => void;
+  resortStatus?: ResortStatusPayload | null;
+  avoidClosed?: boolean;
+  hasClosures?: boolean;
+  onToggleAvoidClosed?: () => void;
+  onIncludeClosed?: () => void;
 }) {
   const [editing, setEditing] = useState<"start" | "end" | null>(end ? null : "end");
   const [query, setQuery] = useState("");
   const [minimized, setMinimized] = useState(false);
+
+  const stepStatus = (segId: string): LiveStatusOrUnknown =>
+    resortStatus?.segments[segId]?.status ?? "unknown";
+  const legSteps = plan?.ok && activeLeg ? activeLeg.steps.filter((s) => s.kind !== "link") : [];
+  const closedSteps = legSteps.filter((s) => stepStatus(s.segId) === "closed");
+  const cautionSteps = legSteps.filter((s) => {
+    const st = stepStatus(s.segId);
+    return st === "scheduled" || st === "delayed";
+  });
+  const blockedByClosures = !!plan && !plan.ok && plan.blockedByClosures === true;
 
   const results = useMemo(() => {
     const q = query.trim();
@@ -250,11 +277,41 @@ export function RoutePlannerCard({
                       <span className="min-w-0 flex-1 truncate font-semibold text-[#0b1f3a]">
                         {item.name}
                       </span>
+                      {resortStatus && item.kind !== "poi" && (
+                        <StatusDot status={itemLiveStatus(item, resortStatus.segments).status} />
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
+          )}
+
+          {/* Avoid closed lifts / pistes toggle (live official status) */}
+          {onToggleAvoidClosed && (hasClosures || !avoidClosed) && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={avoidClosed}
+              onClick={onToggleAvoidClosed}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#d9e5f2] bg-[#f4f8fc] px-2.5 py-1.5 text-left text-[11px] font-bold text-[#0b1f3a] transition hover:border-[#0ea5e9]/60"
+            >
+              <span className="flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-[#dc2626]" />
+                Éviter pistes/remontées fermées
+              </span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                  avoidClosed ? "bg-[#16a34a]" : "bg-[#cbd5e1]"
+                }`}
+              >
+                <span
+                  className={`inline-block size-4 rounded-full bg-white shadow transition ${
+                    avoidClosed ? "translate-x-[18px]" : "translate-x-0.5"
+                  }`}
+                />
+              </span>
+            </button>
           )}
 
           {/* Skier Level Filter Pills */}
@@ -309,22 +366,57 @@ export function RoutePlannerCard({
                   {activeLeg.steps
                     .filter((s) => s.kind !== "link")
                     .slice(0, 7)
-                    .map((step, i) => (
-                      <span
-                        key={`${step.segId}-${i}`}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[11px] font-semibold text-[#0b1f3a]"
-                      >
-                        {step.kind === "piste" ? (
-                          <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
-                        ) : (
-                          <span className="text-[10px]">🚡</span>
-                        )}
-                        {step.name}
-                      </span>
-                    ))}
+                    .map((step, i) => {
+                      const st = stepStatus(step.segId);
+                      return (
+                        <span
+                          key={`${step.segId}-${i}`}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            st === "closed"
+                              ? "border border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                              : "bg-[#f4f8fc] text-[#0b1f3a]"
+                          }`}
+                        >
+                          {step.kind === "piste" ? (
+                            <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
+                          ) : (
+                            <span className="text-[10px]">🚡</span>
+                          )}
+                          {step.name}
+                          {resortStatus && st !== "unknown" && st !== "open" && (
+                            <StatusBadge status={st} size="sm" />
+                          )}
+                        </span>
+                      );
+                    })}
                 </div>
               )}
+
+              {closedSteps.length > 0 && (
+                <p className="mt-1.5 rounded-lg border border-[#fecaca] bg-[#fef2f2] px-2 py-1 text-[11px] font-semibold text-[#b91c1c]">
+                  ⚠️ Itinéraire incluant {closedSteps.length} tronçon{closedSteps.length > 1 ? "s" : ""} fermé
+                  {closedSteps.length > 1 ? "s" : ""} : {[...new Set(closedSteps.map((s) => s.name))].join(", ")}
+                </p>
+              )}
+              {cautionSteps.length > 0 && (
+                <p className="mt-1.5 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-2 py-1 text-[11px] font-semibold text-[#b45309]">
+                  Attention : {[...new Set(cautionSteps.map((s) => `${s.name} (${STATUS_LABEL[stepStatus(s.segId)].toLowerCase()})`))].join(", ")}
+                </p>
+              )}
             </>
+          ) : blockedByClosures ? (
+            <div className="space-y-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-2.5 py-2">
+              <p className="text-xs font-semibold text-[#b91c1c]">{!plan.ok ? plan.reason : ""}</p>
+              {onIncludeClosed && (
+                <button
+                  type="button"
+                  onClick={onIncludeClosed}
+                  className="w-full rounded-xl bg-[#0b1f3a] px-3 py-2 text-xs font-bold text-white transition active:scale-[0.98]"
+                >
+                  Inclure les fermées
+                </button>
+              )}
+            </div>
           ) : (
             <p className="rounded-xl bg-[#fff1eb] px-2.5 py-1.5 text-xs font-semibold text-[#c2410c]">
               {!plan.ok ? plan.reason : ""}
