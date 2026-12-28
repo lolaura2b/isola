@@ -1,0 +1,160 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { haversine } from "./geo.ts";
+import { resort } from "./network.ts";
+import {
+  distanceBetween,
+  formatAltitude,
+  formatFreshness,
+  formatFriendDistance,
+  formatFriendSpeed,
+  locateSkierOnDomain,
+} from "./friend-status.ts";
+
+/** Point located halfway along a segment's length. */
+function midpointOf(kind: string, name: string): { lon: number; lat: number } {
+  const seg = resort.segments.find((s) => s.kind === kind && s.name === name);
+  assert.ok(seg, `segment ${kind} ${name} introuvable`);
+  const lens: number[] = [];
+  let total = 0;
+  for (let i = 1; i < seg.coords.length; i++) {
+    const l = haversine(
+      seg.coords[i - 1][0],
+      seg.coords[i - 1][1],
+      seg.coords[i][0],
+      seg.coords[i][1],
+    );
+    lens.push(l);
+    total += l;
+  }
+  let acc = 0;
+  for (let i = 1; i < seg.coords.length; i++) {
+    if (acc + lens[i - 1] >= total / 2) {
+      const t = lens[i - 1] > 0 ? (total / 2 - acc) / lens[i - 1] : 0;
+      const a = seg.coords[i - 1];
+      const b = seg.coords[i];
+      return { lon: a[0] + t * (b[0] - a[0]), lat: a[1] + t * (b[1] - a[1]) };
+    }
+    acc += lens[i - 1];
+  }
+  return { lon: seg.coords[0][0], lat: seg.coords[0][1] };
+}
+
+describe("locateSkierOnDomain", () => {
+  it("places a friend standing on a piste and reports its difficulty", () => {
+    const p = midpointOf("piste", "Merlier");
+    const loc = locateSkierOnDomain({ ...p, speed: 6 });
+    assert.ok(loc);
+    assert.equal(loc.kind, "piste");
+    assert.equal(loc.name, "Merlier");
+    assert.equal(loc.difficulty, "intermediate");
+    assert.equal(loc.label, "Sur la piste rouge Merlier");
+    assert.equal(loc.shortLabel, "Piste rouge · Merlier");
+    assert.ok(loc.distanceM != null && loc.distanceM < 5);
+    assert.equal(loc.target?.kind, "piste");
+    assert.equal(loc.target?.name, "Merlier");
+    assert.ok(loc.ele != null && loc.ele > 1800 && loc.ele < 2800);
+    assert.equal(loc.eleSource, "domain");
+  });
+
+  it("recognises green and blue pistes", () => {
+    const green = locateSkierOnDomain({ ...midpointOf("piste", "Louveteau"), speed: 4 });
+    assert.equal(green?.kind, "piste");
+    assert.equal(green?.label, "Sur la piste verte Louveteau");
+    const blue = locateSkierOnDomain({ ...midpointOf("piste", "Chapelle"), speed: 4 });
+    assert.equal(blue?.kind, "piste");
+    assert.equal(blue?.difficulty, "easy");
+  });
+
+  it("places a friend riding a lift and reports the lift type", () => {
+    const p = midpointOf("lift", "Méné");
+    const loc = locateSkierOnDomain({ ...p, speed: 2.5 });
+    assert.ok(loc);
+    assert.equal(loc.kind, "lift");
+    assert.equal(loc.name, "Méné");
+    assert.equal(loc.liftType, "Télésiège");
+    assert.equal(loc.label, "Sur le télésiège Méné");
+    assert.equal(loc.shortLabel, "Télésiège · Méné");
+    assert.equal(loc.target?.kind, "lift");
+
+    const gondola = locateSkierOnDomain({ ...midpointOf("lift", "Mercantour"), speed: 5 });
+    assert.equal(gondola?.kind, "lift");
+    assert.equal(gondola?.label, "Sur la télécabine Mercantour");
+  });
+
+  it("places a stationary friend at the Chalet Belvédère", () => {
+    const poi = resort.pois.find((q) => q.name === "Chalet Belvédère");
+    assert.ok(poi);
+    const loc = locateSkierOnDomain({ lat: poi.lat, lon: poi.lon, speed: 0 });
+    assert.ok(loc);
+    assert.equal(loc.kind, "poi");
+    assert.equal(loc.name, "Chalet Belvédère");
+    assert.equal(loc.poiKind, "restaurant");
+    assert.equal(loc.label, "Au Chalet Belvédère");
+    assert.equal(loc.shortLabel, "Resto · Chalet Belvédère");
+    assert.equal(loc.ele, 2047);
+    assert.equal(loc.target?.kind, "poi");
+  });
+
+  it("places a stationary friend at other Front de Neige restaurants and bars", () => {
+    for (const name of ["Les Gavouats", "La Guinguette", "Le Crocodile Pub", "Dos Hermanos"]) {
+      const poi = resort.pois.find((q) => q.name === name);
+      assert.ok(poi, name);
+      const loc = locateSkierOnDomain({ lat: poi.lat, lon: poi.lon, speed: 0.1 });
+      assert.equal(loc?.kind, "poi", name);
+      assert.equal(loc?.name, name);
+    }
+  });
+
+  it("returns a clean fallback far away from the domain", () => {
+    const paris = locateSkierOnDomain({ lat: 48.8566, lon: 2.3522 });
+    assert.equal(paris?.kind, "off-piste");
+    assert.equal(paris?.label, "Hors domaine");
+    assert.equal(paris?.target, null);
+    assert.equal(paris?.ele, null);
+
+    const nice = locateSkierOnDomain({ lat: 43.7009, lon: 7.2683 });
+    assert.equal(nice?.label, "Hors domaine");
+  });
+
+  it("returns null when the friend has no position", () => {
+    assert.equal(locateSkierOnDomain({ lat: null, lon: null }), null);
+  });
+
+  it("prefers the GPS altitude when the fix carries one", () => {
+    const poi = resort.pois.find((q) => q.name === "Chalet Belvédère")!;
+    const loc = locateSkierOnDomain({ lat: poi.lat, lon: poi.lon, ele: 2051.4 });
+    assert.equal(loc?.ele, 2051);
+    assert.equal(loc?.eleSource, "gps");
+  });
+});
+
+describe("friend stat formatters", () => {
+  it("formats altitude, speed, distance and freshness without inventing values", () => {
+    assert.equal(formatAltitude(2285), "2 285 m");
+    assert.equal(formatAltitude(null), "—");
+
+    assert.equal(formatFriendSpeed(28 / 3.6), "28 km/h");
+    assert.equal(formatFriendSpeed(0), "À l'arrêt");
+    assert.equal(formatFriendSpeed(0.2), "À l'arrêt");
+    assert.equal(formatFriendSpeed(null), "—");
+
+    assert.equal(formatFriendDistance(420), "420 m");
+    assert.equal(formatFriendDistance(1410), "1,4 km");
+    assert.equal(formatFriendDistance(null), "—");
+
+    const now = Date.parse("2026-12-28T12:00:00Z");
+    assert.equal(formatFreshness("2026-12-28T11:59:55Z", now), "à l'instant");
+    assert.equal(formatFreshness("2026-12-28T11:59:42Z", now), "il y a 18 s");
+    assert.equal(formatFreshness("2026-12-28T11:57:00Z", now), "il y a 3 min");
+    assert.equal(formatFreshness(null, now), "—");
+  });
+
+  it("computes the distance from the user only when both positions exist", () => {
+    const a = { lon: 7.155, lat: 44.186 };
+    assert.equal(distanceBetween(a, { lon: null, lat: null }), null);
+    assert.equal(distanceBetween(null, a), null);
+    const d = distanceBetween(a, { lon: 7.155, lat: 44.187 });
+    assert.ok(d != null && d > 100 && d < 125);
+  });
+});

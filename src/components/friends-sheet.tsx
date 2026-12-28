@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { formatKmh } from "@/lib/geo";
+import { formatAltitude, locateSkierOnDomain } from "@/lib/friend-status";
 import { generateQrSvgDataUrl } from "@/lib/qr";
 import {
   QUICK_PINGS,
@@ -441,6 +442,9 @@ export function FriendsSheet({
                       const isMe = m.id === creds.memberId;
                       const rel = formatRelativeTime(m.lastFixAt, nowMs);
                       const hasPos = m.lon != null && m.lat != null;
+                      const liveLocation = hasPos
+                        ? locateSkierOnDomain({ lat: m.lat, lon: m.lon, speed: m.speed })
+                        : null;
                       return (
                         <div
                           key={m.id}
@@ -476,7 +480,16 @@ export function FriendsSheet({
                                 )}
                               </div>
                               <p className="truncate text-xs text-slate-500">
-                                {m.segName ? `${m.segName} · ` : ""}
+                                {liveLocation ? (
+                                  <span className="font-medium text-[#0369a1]">
+                                    {liveLocation.shortLabel} ·{" "}
+                                  </span>
+                                ) : m.segName ? (
+                                  `${m.segName} · `
+                                ) : null}
+                                {liveLocation?.ele != null
+                                  ? `${formatAltitude(liveLocation.ele)} · `
+                                  : ""}
                                 {!rel.stale && m.speed != null && m.speed > 0.6
                                   ? `${formatKmh(m.speed)} km/h · `
                                   : ""}
