@@ -1,4 +1,4 @@
-// node_modules/.nitro/vite/services/ssr/assets/_tanstack-start-manifest_v-C80Gs2h3.js
+// node_modules/.nitro/vite/services/ssr/assets/_tanstack-start-manifest_v-D_FxSGlI.js
 var tsrStartManifest = () => ({ routes: {
 	__root__: {
 		filePath: "/workspace/isola/src/routes/__root.tsx",
@@ -7,17 +7,17 @@ var tsrStartManifest = () => ({ routes: {
 			"/api/rtc",
 			"/api/sessions"
 		],
-		preloads: ["/assets/index-PGrdP9kf.js"],
+		preloads: ["/assets/index-B5ml6zxm.js"],
 		scripts: [{ attrs: {
 			type: "module",
 			async: !0,
-			src: "/assets/index-PGrdP9kf.js"
+			src: "/assets/index-B5ml6zxm.js"
 		} }]
 	},
 	"/": {
 		filePath: "/workspace/isola/src/routes/index.tsx",
 		children: void 0,
-		preloads: ["/assets/routes-B5jL3jMW.js"]
+		preloads: ["/assets/routes-CF4jjDcF.js"]
 	}
 } });
 export { tsrStartManifest };

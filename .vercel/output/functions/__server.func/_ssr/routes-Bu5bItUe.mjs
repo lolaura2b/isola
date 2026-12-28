@@ -1,8 +1,8 @@
 import { o as __toESM } from "../_runtime.mjs";
 import { Wt as require_react, y as require_jsx_runtime } from "../_libs/@tanstack/react-router+[...].mjs";
-import { A as Clock, C as LogOut, D as Download, E as Gauge, M as ArrowUpRight, N as ArrowDownRight, O as Copy, P as Activity, S as MapPin, T as Layers, _ as Navigation, b as MessageCircle, c as Share2, d as Ruler, f as Route, g as Play, h as Plus, i as UserMinus, j as Check, k as Compass, l as Send, m as QrCode, n as Utensils, o as Sun, p as Radio, r as Users, s as Square, t as X, u as Search, v as Mountain, w as LocateFixed, x as Map$1, y as Minus } from "../_libs/lucide-react.mjs";
+import { A as Copy, C as MapPin, D as Gauge, E as Layers, F as ChevronDown, I as Check, L as ArrowUpDown, M as Coffee, N as Clock, O as Flag, P as ChevronUp, R as Activity, S as Map$1, T as LocateFixed, _ as Play, b as Minus, c as Sparkles, d as Search, f as Ruler, g as Plus, h as QrCode, i as UserMinus, j as Compass, k as Download, l as Share2, m as Radio, n as Utensils, o as Sun, p as Route, r as Users, s as Square, t as X, u as Send, v as Navigation, w as LogOut, x as MessageCircle, y as Mountain } from "../_libs/lucide-react.mjs";
 import { t as qrcode } from "../_libs/qrcode-generator.mjs";
-// node_modules/.nitro/vite/services/ssr/assets/routes-DxTwi6u_.js
+// node_modules/.nitro/vite/services/ssr/assets/routes-Bu5bItUe.js
 var import_react = /* @__PURE__ */ __toESM(require_react());
 var import_jsx_runtime = require_jsx_runtime();
 /** Local equirectangular projection centered on Isola 2000. */
@@ -6842,8 +6842,15 @@ var resort = {
 };
 var byId = /* @__PURE__ */ new Map();
 for (const seg of resort.segments) byId.set(seg.id, seg);
+function isSegmentAllowedForLevel(seg, level) {
+	if (level === "all" || seg.kind !== "piste") return true;
+	if (level === "no_black") return seg.difficulty !== "advanced" && seg.difficulty !== "freeride";
+	return seg.difficulty === "novice" || seg.difficulty === "easy";
+}
 function speedMps(seg) {
 	if (seg.kind === "lift") {
+		const verified = LIFT_SPECS[seg.id]?.speedMps;
+		if (verified != null && verified > 0) return verified;
 		if (seg.aerialway === "magic_carpet") return .8;
 		if (seg.aerialway === "platter" || seg.aerialway === "drag_lift" || seg.aerialway === "t-bar") return 2.2;
 		if (seg.aerialway === "chair_lift") return 2.6;
@@ -7235,11 +7242,33 @@ function arrivalOf(item) {
 		label: `Haut de ${item.name}`
 	};
 }
-function snap(lon, lat, maxDist) {
+function departureOf(item) {
+	if (item.kind === "poi") return {
+		lon: item.lon,
+		lat: item.lat,
+		label: item.name
+	};
+	if (item.kind === "lift") {
+		const c = extremeCoord(item.segIds, false);
+		return {
+			lon: c?.[0] ?? item.lon,
+			lat: c?.[1] ?? item.lat,
+			label: `Départ ${item.name}`
+		};
+	}
+	const c = extremeCoord(item.segIds, true);
+	return {
+		lon: c?.[0] ?? item.lon,
+		lat: c?.[1] ?? item.lat,
+		label: `Haut de ${item.name}`
+	};
+}
+function snap(lon, lat, maxDist, level = "all") {
 	const { preps } = graph();
 	let best = null;
 	for (const prep of preps) {
 		if (prep.pts.length < 2) continue;
+		if (!isSegmentAllowedForLevel(prep.seg, level)) continue;
 		const hit = projectOn(prep.pts, lon, lat);
 		if (hit.dist > maxDist) continue;
 		if (!best || hit.dist < best.dist) best = {
@@ -7278,7 +7307,7 @@ function nearestStop(prep, along) {
 		next
 	};
 }
-function dijkstra(adj, src, dst, penalty) {
+function dijkstra(adj, src, dst, penalty, level = "all") {
 	if (src === dst) return [];
 	const dist = /* @__PURE__ */ new Map([[src, 0]]);
 	const prev = /* @__PURE__ */ new Map();
@@ -7304,6 +7333,8 @@ function dijkstra(adj, src, dst, penalty) {
 		if (best === dst) break;
 		used.add(best);
 		for (const edge of adj.get(best) ?? []) {
+			const seg = byId.get(edge.segId);
+			if (seg && !isSegmentAllowedForLevel(seg, level)) continue;
 			const nd = bestD + edge.seconds * penalty(edge);
 			if (nd < (dist.get(edge.to) ?? 1e400)) {
 				dist.set(edge.to, nd);
@@ -7363,17 +7394,32 @@ function collapse(edges) {
 function signature(steps) {
 	return steps.filter((s) => s.kind !== "link").map((s) => s.name).join(">");
 }
-function planRoute(fromLon, fromLat, toLon, toLat) {
-	const start = snap(fromLon, fromLat, 110);
-	const goal = snap(toLon, toLat, 460);
-	if (!start) return {
-		ok: false,
-		reason: "Rapproche-toi des pistes pour calculer un itinéraire."
-	};
-	if (!goal) return {
-		ok: false,
-		reason: "Ce point n'est pas relié au domaine balisé."
-	};
+function planRoute(fromLon, fromLat, toLon, toLat, options) {
+	const level = options?.level ?? "all";
+	const maxStartDist = options?.maxStartDist ?? 460;
+	const maxGoalDist = options?.maxGoalDist ?? 460;
+	const start = snap(fromLon, fromLat, maxStartDist, level);
+	const goal = snap(toLon, toLat, maxGoalDist, level);
+	if (!start) {
+		if (level !== "all" && snap(fromLon, fromLat, maxStartDist, "all")) return {
+			ok: false,
+			reason: level === "easy" ? "Aucune piste verte ou bleue près du départ. Essaie « Sans noires » ou « Tous niveaux »." : "Aucune piste autorisée près du départ pour ce niveau."
+		};
+		return {
+			ok: false,
+			reason: "Rapproche-toi des pistes pour calculer un itinéraire."
+		};
+	}
+	if (!goal) {
+		if (level !== "all" && snap(toLon, toLat, maxGoalDist, "all")) return {
+			ok: false,
+			reason: level === "easy" ? "Cette destination n'est pas accessible en vertes et bleues uniquement." : "Cette destination n'est pas accessible sans piste noire."
+		};
+		return {
+			ok: false,
+			reason: "Ce point n'est pas relié au domaine balisé."
+		};
+	}
 	const { adj } = graph();
 	const added = [];
 	const push = (from, edge) => {
@@ -7476,10 +7522,10 @@ function planRoute(fromLon, fromLat, toLon, toLat) {
 			line: [],
 			alt: null
 		};
-		const primaryEdges = dijkstra(adj, src, dst, () => 1);
+		const primaryEdges = dijkstra(adj, src, dst, () => 1, level);
 		if (!primaryEdges) return {
 			ok: false,
-			reason: "Pas de descente balisée jusqu'à ce point. Il faut peut-être changer de versant."
+			reason: level === "easy" ? "Aucun itinéraire en vertes & bleues vers cette destination. Essaie « Sans noires » ou « Tous niveaux »." : level === "no_black" ? "Aucun itinéraire sans piste noire vers cette destination. Essaie « Tous niveaux »." : "Pas de descente balisée jusqu'à ce point. Il faut peut-être changer de versant."
 		};
 		const primary = collapse(primaryEdges);
 		if (primary.distanceM < 35) return {
@@ -7493,7 +7539,7 @@ function planRoute(fromLon, fromLat, toLon, toLat) {
 		const usedLifts = new Set(primaryEdges.filter((e) => byId.get(e.segId)?.kind === "lift").map((e) => e.segId));
 		let alt = null;
 		if (usedLifts.size > 0) {
-			const altEdges = dijkstra(adj, src, dst, (e) => usedLifts.has(e.segId) ? 6 : 1);
+			const altEdges = dijkstra(adj, src, dst, (e) => usedLifts.has(e.segId) ? 6 : 1, level);
 			if (altEdges) {
 				const folded = collapse(altEdges);
 				if (signature(folded.steps) !== signature(primary.steps) && folded.steps.length > 0) alt = folded;
@@ -7569,9 +7615,62 @@ function boundsOfSegments(segIds) {
 		maxLat
 	};
 }
+/**
+* Returns ALL segment IDs belonging to a piste or lift across resort.json
+* (matching both item.segIds and any additional segments sharing the same kind & normalized name),
+* so multi-segment pistes and lifts are highlighted and framed in full from top to bottom.
+*/
+function allSegmentIdsForItem(item) {
+	if (item.kind === "poi") return [];
+	const ids = new Set(item.segIds);
+	const targetName = normalizeSearch(item.name);
+	if (targetName) for (const seg of resort.segments) {
+		if (seg.kind !== item.kind) continue;
+		if (normalizeSearch(seg.name) === targetName) ids.add(seg.id);
+	}
+	return [...ids];
+}
+function endpointsOfSegments(segIds) {
+	let highest = null;
+	let lowest = null;
+	for (const id of segIds) {
+		const seg = segmentById(id);
+		if (!seg || seg.coords.length === 0) continue;
+		for (const c of seg.coords) {
+			if (!highest || c[2] > highest[2]) highest = c;
+			if (!lowest || c[2] < lowest[2]) lowest = c;
+		}
+	}
+	if (!highest || !lowest) return null;
+	return {
+		top: [highest[0], highest[1]],
+		bottom: [lowest[0], lowest[1]]
+	};
+}
+function boundsOfLine(line) {
+	if (line.length === 0) return null;
+	let minLon = 1e400;
+	let maxLon = -1e400;
+	let minLat = 1e400;
+	let maxLat = -1e400;
+	for (const [lon, lat] of line) {
+		if (lon < minLon) minLon = lon;
+		if (lon > maxLon) maxLon = lon;
+		if (lat < minLat) minLat = lat;
+		if (lat > maxLat) maxLat = lat;
+	}
+	if (!Number.isFinite(minLon)) return null;
+	return {
+		minLon,
+		maxLon,
+		minLat,
+		maxLat
+	};
+}
 function boundsOfCatalogItem(item) {
-	if (item.segIds.length > 0) {
-		const b = boundsOfSegments(item.segIds);
+	const allIds = allSegmentIdsForItem(item);
+	if (allIds.length > 0) {
+		const b = boundsOfSegments(allIds);
 		if (b) return b;
 	}
 	const dLon = .0014;
@@ -7745,172 +7844,340 @@ var SKIER_BG = [
 function normalizeCode(raw) {
 	return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
 }
-function DetailSheet({ item, inSession, onClose, onRouteTo, onSelectItem, onPingHere }) {
-	const isLift = item.kind === "lift";
-	const isPiste = item.kind === "piste";
-	const isFood = isFoodPoi(item);
-	const spec = isLift ? liftSpecFor(item.segIds) : null;
-	const servedPistes = isLift ? servedPistesOfLift(item.segIds) : [];
+function DetailSheet({ item, inSession, onClose, onRouteTo, onStartFrom, onSelectItem, onPingHere, onSnapChange }) {
+	const [snap, setSnap] = (0, import_react.useState)("peek");
+	const [dragDeltaY, setDragDeltaY] = (0, import_react.useState)(0);
+	const dragStartY = (0, import_react.useRef)(null);
+	const didDrag = (0, import_react.useRef)(false);
+	(0, import_react.useEffect)(() => {
+		setSnap("peek");
+		setDragDeltaY(0);
+		onSnapChange?.("peek");
+	}, [item.id, onSnapChange]);
+	const updateSnap = (next) => {
+		setSnap(next);
+		onSnapChange?.(next);
+	};
+	const allSegIds = allSegmentIdsForItem(item);
+	const spec = item.kind === "lift" ? liftSpecFor(allSegIds) : null;
+	const served = item.kind === "lift" ? servedPistesOfLift(allSegIds) : [];
 	const verticalM = spec?.verticalM ?? (item.top > item.base ? Math.round(item.top - item.base) : null);
+	const lengthM = spec?.lengthM ?? (item.lengthM > 0 ? Math.round(item.lengthM) : null);
 	const baseEle = spec?.baseEleM ?? (item.base > 0 ? Math.round(item.base) : null);
 	const topEle = spec?.topEleM ?? (item.top > 0 ? Math.round(item.top) : null);
-	const lengthM = spec?.lengthM ?? (item.lengthM > 0 ? Math.round(item.lengthM) : null);
+	const isFood = isFoodPoi(item);
+	const handlePointerDown = (e) => {
+		if (e.target.closest("button")) return;
+		dragStartY.current = e.clientY;
+		didDrag.current = false;
+		e.currentTarget.setPointerCapture(e.pointerId);
+	};
+	const handlePointerMove = (e) => {
+		if (dragStartY.current === null) return;
+		const dy = e.clientY - dragStartY.current;
+		if (Math.abs(dy) > 6) didDrag.current = true;
+		setDragDeltaY(Math.max(-220, Math.min(220, dy)));
+	};
+	const handlePointerUp = (e) => {
+		if (dragStartY.current === null) return;
+		const dy = e.clientY - dragStartY.current;
+		dragStartY.current = null;
+		setDragDeltaY(0);
+		if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+		if (dy < -38) updateSnap(snap === "collapsed" ? "peek" : "expanded");
+		else if (dy > 38) updateSnap(snap === "expanded" ? "peek" : "collapsed");
+		else if (!didDrag.current) updateSnap(snap === "expanded" ? "peek" : snap === "collapsed" ? "peek" : "expanded");
+	};
+	const cycleSnap = () => {
+		updateSnap(snap === "expanded" ? "peek" : snap === "collapsed" ? "peek" : "expanded");
+	};
+	const heightClass = snap === "collapsed" ? "max-h-[76px]" : snap === "peek" ? "max-h-[37dvh]" : "max-h-[82dvh]";
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "pointer-events-auto mx-auto w-full max-w-lg rounded-t-3xl border-t border-slate-200/90 bg-white/98 px-4 pt-3 pb-5 text-slate-900 shadow-2xl backdrop-blur-md",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-start justify-between gap-3",
+		style: { transform: dragDeltaY !== 0 ? `translateY(${Math.round(dragDeltaY * .25)}px)` : void 0 },
+		className: `pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${heightClass}`,
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			onPointerDown: handlePointerDown,
+			onPointerMove: handlePointerMove,
+			onPointerUp: handlePointerUp,
+			onPointerCancel: handlePointerUp,
+			style: { touchAction: "none" },
+			className: "shrink-0 cursor-grab select-none px-4 pt-2.5 pb-2 active:cursor-grabbing",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mx-auto mb-2 h-1.5 w-11 rounded-full bg-[#cbd9e8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-start justify-between gap-2.5",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "min-w-0 flex-1",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "mb-1.5 flex flex-wrap items-center gap-1.5",
+						className: "flex flex-wrap items-center gap-1.5",
 						children: [
-							isLift && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "inline-flex items-center rounded-lg bg-[#0f1d2a] px-2 py-0.5 text-xs font-bold tracking-wide text-white",
-								children: spec?.shortCode ?? "RM"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-xs font-medium text-slate-600",
-								children: [spec?.typeLabel ?? liftLabel(item.aerialway), spec?.seatsLabel ? ` · ${spec.seatsLabel}` : ""]
-							})] }),
-							isPiste && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-800",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2.5 rounded-full ${diffBarClass(item.difficulty)}` }),
-									"Piste ",
-									diffLabel(item.difficulty).toLowerCase()
-								]
+							item.kind === "piste" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white ${diffBarClass(item.difficulty)}`,
+								children: diffLabel(item.difficulty)
 							}),
-							item.kind === "poi" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: `inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${isFood ? "bg-orange-100 text-orange-800" : "bg-slate-100 text-slate-700"}`,
-								children: [isFood ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Utensils, { className: "size-3" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-3" }), poiLabel(item.poiKind)]
+							item.kind === "lift" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "inline-flex items-center rounded-full bg-[#0b1f3a] px-2.5 py-0.5 text-[11px] font-bold text-white",
+								children: spec?.shortCode ?? liftLabel(item.aerialway)
+							}),
+							item.kind === "poi" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "inline-flex items-center rounded-full bg-[#fff1eb] px-2.5 py-0.5 text-[11px] font-bold text-[#ff5a1f]",
+								children: poiLabel(item.poiKind)
 							}),
 							spec?.sector && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#0e7c9b]",
+								className: "rounded-full bg-[#e0f2fe] px-2 py-0.5 text-[11px] font-semibold text-[#0369a1]",
 								children: spec.sector
+							}),
+							allSegIds.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[10px] font-semibold text-[#475b74]",
+								children: [allSegIds.length, " tronçons"]
 							})
 						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						className: "truncate font-display text-2xl font-bold tracking-tight text-slate-950",
-						children: item.name
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-1 flex items-baseline gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "truncate font-display text-xl font-bold tracking-tight text-[#0b1f3a]",
+							children: item.name
+						}), snap !== "expanded" && (verticalM != null || lengthM != null) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "shrink-0 text-xs font-semibold text-[#475b74]",
+							children: [verticalM != null ? `${verticalM} m D+` : null, lengthM != null ? formatKm(lengthM) : null].filter(Boolean).join(" · ")
+						})]
 					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: onClose,
-					"aria-label": "Fermer la fiche",
-					className: "flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:bg-slate-200",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-5" })
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3",
-				children: [
-					verticalM != null && verticalM > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: isLift ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpRight, { className: "size-3.5 text-[#0e7c9b]" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowDownRight, { className: "size-3.5 text-[#0e7c9b]" }),
-						label: "Dénivelé",
-						value: `${verticalM} m`
-					}),
-					baseEle != null && topEle != null && topEle !== baseEle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-3.5 text-slate-500" }),
-						label: isLift ? "Départ → Arrivée" : "Altitudes",
-						value: `${baseEle} → ${topEle} m`
-					}),
-					item.kind === "poi" && item.top > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-3.5 text-slate-500" }),
-						label: "Altitude",
-						value: `${Math.round(item.top)} m`
-					}),
-					spec?.speedMps != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gauge, { className: "size-3.5 text-amber-600" }),
-						label: "Vitesse",
-						value: `${spec.speedMps.toString().replace(".", ",")} m/s`
-					}),
-					spec?.durationSec != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "size-3.5 text-slate-500" }),
-						label: "Durée",
-						value: formatRideDuration(spec.durationSec)
-					}),
-					spec?.capacityPerHour != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "size-3.5 text-slate-500" }),
-						label: "Débit",
-						value: `${spec.capacityPerHour.toLocaleString("fr-FR")} p/h`
-					}),
-					lengthM != null && lengthM > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
-						icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ruler, { className: "size-3.5 text-slate-500" }),
-						label: "Longueur",
-						value: formatKm(lengthM)
-					})
-				]
-			}),
-			isLift && (spec?.manufacturer || spec?.year) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "mt-2.5 text-[11px] text-slate-500",
-				children: [spec.manufacturer, spec.year ? `mise en service ${spec.year}` : null].filter(Boolean).join(" · ")
-			}),
-			isLift && servedPistes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "mt-3.5 border-t border-slate-100 pt-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-					className: "mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase",
-					children: [
-						"Pistes directes desservies (",
-						servedPistes.length,
-						")"
-					]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex flex-wrap gap-1.5",
-					children: servedPistes.map(({ item: piste }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex shrink-0 items-center gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
-						onClick: () => onSelectItem(piste),
-						className: "inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-[#0e7c9b] hover:bg-sky-50 active:scale-95",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2 rounded-full ${diffBarClass(piste.difficulty)}` }), piste.name]
-					}, piste.id))
+						onClick: cycleSnap,
+						"aria-label": snap === "expanded" ? "Réduire la fiche" : "Agrandir la fiche",
+						className: "flex size-8 items-center justify-center rounded-full bg-[#f4f8fc] text-[#0b1f3a] transition hover:bg-[#e0f2fe] active:scale-95",
+						children: snap === "expanded" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronDown, { className: "size-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "size-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						"aria-label": "Fermer la fiche",
+						className: "flex size-8 items-center justify-center rounded-full bg-[#f4f8fc] text-[#475b74] transition hover:bg-slate-200 active:scale-95",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-4" })
+					})]
 				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "mt-4 flex gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			})]
+		}), snap !== "collapsed" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "min-h-0 flex-1 overflow-y-auto px-4 pb-4",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "mt-1 flex flex-wrap gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => onRouteTo(item),
+							className: "flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-[#0b1f3a] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-[0.98]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-3.5 text-[#38bdf8]" }), "Itinéraire vers ici"]
+						}),
+						onStartFrom && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => onStartFrom(item),
+							className: "flex items-center justify-center gap-1.5 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-3 py-2.5 text-xs font-bold text-[#0369a1] transition active:scale-[0.98]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flag, { className: "size-3.5" }), "Partir d'ici"]
+						}),
+						inSession && onPingHere && (isFood || item.kind === "poi") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => onPingHere(item),
+							className: "flex items-center justify-center gap-1.5 rounded-2xl border border-[#ff5a1f]/30 bg-[#fff1eb] px-3 py-2.5 text-xs font-bold text-[#ff5a1f] transition active:scale-[0.98]",
+							children: [isFood ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "size-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "size-3.5" }), "Pinger"]
+						})
+					]
+				}),
+				snap === "peek" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
-					onClick: () => onRouteTo(item),
-					className: "flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98]",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-4" }), "Itinéraire vers ici"]
-				}), inSession && onPingHere && (isFood || item.kind === "poi") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => onPingHere(item),
-					className: "flex items-center justify-center gap-1.5 rounded-2xl border border-orange-200 bg-orange-50 px-3.5 py-3 text-sm font-semibold text-orange-800 active:scale-[0.98]",
-					children: [isFood ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "size-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "size-4" }), "Pinger ici"]
-				})]
-			})
-		]
+					onClick: () => updateSnap("expanded"),
+					className: "mt-2.5 flex w-full items-center justify-center gap-1 rounded-xl bg-[#f4f8fc] py-1.5 text-[11px] font-semibold text-[#475b74] transition hover:bg-[#e0f2fe] hover:text-[#0369a1]",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "size-3.5" }),
+						"Glisser vers le haut pour les infos détaillées",
+						served.length > 0 ? ` et ${served.length} pistes desservies` : ""
+					]
+				}),
+				snap === "expanded" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "mt-3 space-y-3",
+					children: [
+						spec && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-xs font-medium text-[#475b74]",
+							children: [spec.typeLabel, spec.seatsLabel ? ` · ${spec.seatsLabel}` : ""]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2 sm:grid-cols-3",
+							children: [
+								verticalM != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpDown, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Dénivelé",
+									value: `${verticalM} m`
+								}),
+								baseEle != null && topEle != null && topEle > baseEle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Altitudes",
+									value: `${baseEle} → ${topEle} m`
+								}) : baseEle != null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Altitude",
+									value: `${baseEle} m`
+								}) : null,
+								lengthM != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ruler, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Longueur",
+									value: formatKm(lengthM)
+								}),
+								spec?.durationSec != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Montée",
+									value: formatRideDuration(spec.durationSec)
+								}),
+								spec?.speedMps != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gauge, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Vitesse",
+									value: `${spec.speedMps.toFixed(1).replace(".", ",")} m/s`
+								}),
+								spec?.capacityPerHour != null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StatChip, {
+									icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "size-3.5 text-[#0ea5e9]" }),
+									label: "Débit",
+									value: `${spec.capacityPerHour.toLocaleString("fr-FR")} p/h`
+								})
+							]
+						}),
+						spec && (spec.manufacturer || spec.year) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between text-[11px] text-[#64748b]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: [spec.manufacturer, spec.year ? `Mis en service ${spec.year}` : null].filter(Boolean).join(" · ") }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[#94a3b8]",
+								children: ["Fiche ", spec.source]
+							})]
+						}),
+						served.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "size-3.5 text-[#0ea5e9]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+								"Pistes desservies (",
+								served.length,
+								")"
+							] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "flex flex-wrap gap-1.5",
+							children: served.map(({ item: piste }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => onSelectItem(piste),
+								className: "inline-flex items-center gap-1.5 rounded-full border border-[#d9e5f2] bg-[#f4f8fc] px-2.5 py-1 text-xs font-semibold text-[#0b1f3a] transition hover:border-[#0ea5e9] hover:bg-[#e0f2fe] active:scale-95",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2 rounded-full ${diffBarClass(piste.difficulty)}` }), piste.name]
+							}, piste.id))
+						})] })
+					]
+				})
+			]
+		})]
 	});
 }
 function StatChip({ icon, label, value }) {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "rounded-2xl border border-slate-100 bg-slate-50/90 px-3 py-2",
+		className: "rounded-2xl border border-[#d9e5f2] bg-[#f4f8fc] px-3 py-2",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center gap-1 text-[11px] font-medium text-slate-500",
+			className: "flex items-center gap-1 text-[11px] font-medium text-[#64748b]",
 			children: [icon, /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 				className: "truncate",
 				children: label
 			})]
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-			className: "mt-0.5 text-sm font-bold text-slate-900",
+			className: "mt-0.5 text-sm font-bold text-[#0b1f3a]",
 			children: value
 		})]
 	});
 }
+var MAJOR_LIFT_NAMES = /* @__PURE__ */ new Set([
+	"Mercantour",
+	"Pélevos",
+	"Valette",
+	"Méné",
+	"Saint-Sauveur",
+	"Combe Grosse",
+	"Génisserie"
+]);
+var cachedCandidates = null;
 /**
-* Renders a crisp, locally generated SVG QR code (zero network calls).
+* Builds the curated list of candidate meeting spots across Isola 2000:
+* restaurants, cafés, snacks, Front de Neige station, and major lift bases.
+* Deduplicates spots within 65m of an already included food/station spot.
 */
-function generateQrSvgDataUrl(text) {
-	const qr = qrcode(0, "M");
-	qr.addData(text);
-	qr.make();
-	const count = qr.getModuleCount();
-	const margin = 2;
-	const size = count + 4;
-	const rects = [];
-	for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) if (qr.isDark(r, c)) rects.push(`<rect x="${c + margin}" y="${r + margin}" width="1" height="1" rx="0.18"/>`);
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><g fill="#0c1926">${rects.join("")}</g></svg>`;
-	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+function meetupCandidates() {
+	if (cachedCandidates) return cachedCandidates;
+	const spots = [];
+	for (const poi of resort.pois) if (poi.kind === "restaurant" || poi.kind === "cafe" || poi.kind === "food") {
+		const subtitle = poi.kind === "restaurant" ? "Restaurant" : poi.kind === "cafe" ? "Café" : "Snack";
+		spots.push({
+			id: poi.id,
+			name: poi.name,
+			kind: "food",
+			subtitle,
+			lon: poi.lon,
+			lat: poi.lat
+		});
+	} else if (poi.kind === "station") spots.push({
+		id: poi.id,
+		name: "Front de Neige",
+		kind: "station",
+		subtitle: "Station Isola 2000",
+		lon: poi.lon,
+		lat: poi.lat
+	});
+	for (const item of catalog) {
+		if (item.kind !== "lift" || !MAJOR_LIFT_NAMES.has(item.name)) continue;
+		const base = arrivalOf(item);
+		if (spots.some((s) => haversine(s.lon, s.lat, base.lon, base.lat) < 65)) continue;
+		spots.push({
+			id: `lift-base:${item.id}`,
+			name: `Pied ${item.name}`,
+			kind: "lift",
+			subtitle: "Pied de remontée",
+			lon: base.lon,
+			lat: base.lat
+		});
+	}
+	cachedCandidates = spots;
+	return spots;
+}
+/**
+* Evaluates candidate meeting spots between User and Friend using the ski routing graph
+* (respecting the chosen skier level), and ranks them by fairest midpoint:
+* minimizes max(timeA, timeB), tie-breaking on |timeA - timeB|, then timeA + timeB.
+*/
+function findMidpointMeetups(userPos, friendPos, level = "all", limit = 3) {
+	const candidates = meetupCandidates();
+	const scored = [];
+	for (const spot of candidates) {
+		const userPlan = planRoute(userPos.lon, userPos.lat, spot.lon, spot.lat, { level });
+		if (!userPlan.ok) continue;
+		const friendPlan = planRoute(friendPos.lon, friendPos.lat, spot.lon, spot.lat, { level });
+		if (!friendPlan.ok) continue;
+		const userSeconds = Math.round(userPlan.seconds);
+		const friendSeconds = Math.round(friendPlan.seconds);
+		const maxSeconds = Math.max(userSeconds, friendSeconds);
+		const diffSeconds = Math.abs(userSeconds - friendSeconds);
+		scored.push({
+			...spot,
+			userSeconds,
+			friendSeconds,
+			maxSeconds,
+			diffSeconds,
+			userLeg: {
+				steps: userPlan.steps,
+				distanceM: userPlan.distanceM,
+				seconds: userPlan.seconds,
+				line: userPlan.line
+			},
+			friendLeg: {
+				steps: friendPlan.steps,
+				distanceM: friendPlan.distanceM,
+				seconds: friendPlan.seconds,
+				line: friendPlan.line
+			}
+		});
+	}
+	scored.sort((a, b) => {
+		if (a.maxSeconds !== b.maxSeconds) return a.maxSeconds - b.maxSeconds;
+		if (a.diffSeconds !== b.diffSeconds) return a.diffSeconds - b.diffSeconds;
+		return a.userSeconds + a.friendSeconds - (b.userSeconds + b.friendSeconds);
+	});
+	return scored.slice(0, limit);
 }
 var QUICK_PINGS = [
 	{
@@ -7969,7 +8236,213 @@ function formatRelativeTime(iso, nowMs) {
 		stale: true
 	};
 }
-function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy, unreadChat, initialJoinCode, defaultName, gpsActive, onEnableGps, onCreate, onJoin, onLeave, onKick, onSendPing, onSendMessage, onLocateMember, onLocatePing, onChatOpenChange, onClose }) {
+var LEVEL_SHORT = [
+	{
+		id: "all",
+		label: "Tous niveaux"
+	},
+	{
+		id: "no_black",
+		label: "Sans noires"
+	},
+	{
+		id: "easy",
+		label: "Vertes & Bleues"
+	}
+];
+function FriendActionSheet({ friend, userPos, gpsActive, skierLevel, onChangeLevel, onRouteToFriend, onProposeMeetup, onLocateFriend, onClose }) {
+	const [showMeetups, setShowMeetups] = (0, import_react.useState)(false);
+	const [sendingSpotId, setSendingSpotId] = (0, import_react.useState)(null);
+	const hasPos = friend.lon != null && friend.lat != null;
+	const rel = formatRelativeTime(friend.lastFixAt, Date.now());
+	const firstName = friend.name.trim().split(/\s+/)[0] || friend.name;
+	const meetups = (0, import_react.useMemo)(() => {
+		if (!showMeetups || !hasPos) return [];
+		return findMidpointMeetups(userPos, {
+			lon: friend.lon,
+			lat: friend.lat
+		}, skierLevel, 3);
+	}, [
+		showMeetups,
+		hasPos,
+		userPos,
+		friend.lon,
+		friend.lat,
+		skierLevel
+	]);
+	const handlePropose = async (spot) => {
+		setSendingSpotId(spot.id);
+		try {
+			await onProposeMeetup(friend, spot);
+		} finally {
+			setSendingSpotId(null);
+		}
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "pointer-events-auto mx-auto flex max-h-[68dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "shrink-0 px-4 pt-2.5 pb-3",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-[#cbd9e8]" }),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-start justify-between gap-2.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex min-w-0 items-center gap-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `flex size-11 shrink-0 items-center justify-center rounded-2xl text-base font-bold text-white shadow-sm ${SKIER_BG[friend.colorIndex % SKIER_BG.length]}`,
+							children: friend.name.slice(0, 1).toUpperCase()
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+									className: "truncate font-display text-xl font-bold text-[#0b1f3a]",
+									children: friend.name
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${!rel.stale && friend.gpsActive ? "bg-emerald-100 text-emerald-800" : "bg-[#f4f8fc] text-[#64748b]"}`,
+									children: rel.text
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "mt-0.5 truncate text-xs font-medium text-[#475b74]",
+								children: [friend.segName ? `Sur ${friend.segName}` : "Sur le domaine d'Isola 2000", friend.speed != null && !rel.stale ? ` · ${formatKmh(friend.speed)}` : ""]
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex shrink-0 items-center gap-1.5",
+						children: [hasPos && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => onLocateFriend(friend),
+							"aria-label": "Centrer sur cet ami",
+							className: "flex size-8 items-center justify-center rounded-full bg-[#e0f2fe] text-[#0369a1]",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "size-4" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onClose,
+							"aria-label": "Fermer",
+							className: "flex size-8 items-center justify-center rounded-full bg-[#f4f8fc] text-[#475b74]",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-4" })
+						})]
+					})]
+				}),
+				hasPos ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "mt-3.5 grid grid-cols-2 gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => onRouteToFriend(friend),
+						className: "flex items-center justify-center gap-1.5 rounded-2xl bg-[#0b1f3a] px-3 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98]",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-4 text-[#38bdf8]" }),
+							"Aller vers ",
+							firstName
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setShowMeetups((v) => !v),
+						className: `flex items-center justify-center gap-1.5 rounded-2xl px-3 py-3 text-xs font-bold shadow-sm transition active:scale-[0.98] ${showMeetups ? "bg-[#0ea5e9] text-white" : "border border-[#bae6fd] bg-[#e0f2fe] text-[#0369a1]"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "size-4" }), "Point de rencontre"]
+					})]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "mt-3 rounded-xl bg-[#f4f8fc] px-3 py-2 text-xs text-[#64748b]",
+					children: [firstName, " n'a pas encore partagé sa position GPS."]
+				})
+			]
+		}), showMeetups && hasPos && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "min-h-0 flex-1 overflow-y-auto border-t border-[#e8f0f7] bg-[#f4f8fc]/70 px-4 py-3",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "mb-2 flex items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "size-3.5 text-[#0ea5e9]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Rendez-vous à mi-chemin" })]
+					}), !gpsActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "rounded-full bg-[#fff1eb] px-2 py-0.5 text-[10px] font-semibold text-[#c2410c]",
+						children: "Depuis Front de Neige (GPS off)"
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "mb-2.5 flex gap-1",
+					children: LEVEL_SHORT.map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => onChangeLevel(opt.id),
+						className: `flex-1 rounded-xl px-2 py-1 text-[11px] font-bold transition ${skierLevel === opt.id ? "bg-[#0b1f3a] text-white" : "bg-white text-[#475b74] border border-[#d9e5f2]"}`,
+						children: opt.label
+					}, opt.id))
+				}),
+				meetups.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "rounded-2xl border border-[#fed7aa] bg-[#fff1eb] px-3 py-2.5 text-xs font-medium text-[#c2410c]",
+					children: "Aucun point de rencontre joignable pour ce niveau de ski. Essaie « Tous niveaux »."
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "space-y-2",
+					children: meetups.map((spot, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: `rounded-2xl border p-3 shadow-xs ${idx === 0 ? "border-[#0ea5e9] bg-white" : "border-[#d9e5f2] bg-white/90"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-start justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5",
+									children: [idx === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "rounded-full bg-[#e0f2fe] px-2 py-0.5 text-[10px] font-bold text-[#0369a1]",
+										children: "Idéal"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "truncate text-sm font-bold text-[#0b1f3a]",
+										children: spot.name
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "mt-1 flex flex-wrap items-center gap-2 text-xs font-semibold text-[#475b74]",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1 text-[#0369a1]",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "size-3" }),
+												"Toi : ",
+												formatDuration(spot.userSeconds)
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1 text-[#0b1f3a]",
+											children: [
+												firstName,
+												" : ",
+												formatDuration(spot.friendSeconds)
+											]
+										})
+									]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "flex size-7 shrink-0 items-center justify-center rounded-xl bg-[#fff1eb] text-[#ff5a1f]",
+								children: spot.kind === "food" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Coffee, { className: "size-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "size-3.5" })
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: sendingSpotId !== null,
+							onClick: () => handlePropose(spot),
+							className: "mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ff5a1f] px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#ea4e14] active:scale-[0.98] disabled:opacity-60",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "size-3.5" }), sendingSpotId === spot.id ? "Envoi au groupe…" : "Proposer ce rendez-vous"]
+						})]
+					}, spot.id))
+				})
+			]
+		})]
+	});
+}
+/**
+* Renders a crisp, locally generated SVG QR code (zero network calls).
+*/
+function generateQrSvgDataUrl(text) {
+	const qr = qrcode(0, "M");
+	qr.addData(text);
+	qr.make();
+	const count = qr.getModuleCount();
+	const margin = 2;
+	const size = count + 4;
+	const rects = [];
+	for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) if (qr.isDark(r, c)) rects.push(`<rect x="${c + margin}" y="${r + margin}" width="1" height="1" rx="0.18"/>`);
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><g fill="#0c1926">${rects.join("")}</g></svg>`;
+	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy, unreadChat, initialJoinCode, defaultName, gpsActive, onEnableGps, onCreate, onJoin, onLeave, onKick, onSendPing, onSendMessage, onLocateMember, onSelectFriend, onLocatePing, onChatOpenChange, onClose }) {
 	const [name, setName] = (0, import_react.useState)(defaultName);
 	const [joinCode, setJoinCode] = (0, import_react.useState)(initialJoinCode);
 	const [tab, setTab] = (0, import_react.useState)("skiers");
@@ -8050,7 +8523,7 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex size-9 items-center justify-center rounded-2xl bg-[#0e7c9b]/12 text-[#0e7c9b]",
+							className: "flex size-9 items-center justify-center rounded-2xl bg-[#0ea5e9]/12 text-[#0ea5e9]",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "size-5" })
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 							className: "font-display text-xl font-bold leading-tight text-slate-950",
@@ -8086,13 +8559,13 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 						onChange: (e) => setName(e.target.value),
 						maxLength: 22,
 						placeholder: "Ex : Jean-Romain",
-						className: "w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm font-medium text-slate-900 outline-none focus:border-[#0e7c9b] focus:bg-white"
+						className: "w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm font-medium text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
 					})] }),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						disabled: busy,
 						onClick: () => void onCreate(name || "Skieur"),
-						className: "flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] px-4 py-3.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-50",
+						className: "flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] px-4 py-3.5 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-50",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Radio, { className: "size-4 text-emerald-400" }), busy ? "Création…" : "Créer une nouvelle session"]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -8118,11 +8591,11 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 							onChange: (e) => setJoinCode(normalizeCode(e.target.value)),
 							placeholder: "CODE",
 							maxLength: 4,
-							className: "w-32 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-center font-display text-lg font-bold tracking-[0.22em] text-slate-950 uppercase outline-none focus:border-[#0e7c9b] focus:bg-white"
+							className: "w-32 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-center font-display text-lg font-bold tracking-[0.22em] text-slate-950 uppercase outline-none focus:border-[#0ea5e9] focus:bg-white"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "submit",
 							disabled: busy || joinCode.length !== 4,
-							className: "flex-1 rounded-2xl bg-[#0e7c9b] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-40",
+							className: "flex-1 rounded-2xl bg-[#0ea5e9] px-4 py-3 text-sm font-semibold text-white shadow-sm active:scale-[0.98] disabled:opacity-40",
 							children: "Rejoindre"
 						})]
 					}),
@@ -8150,7 +8623,7 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => void handleShareInvite(),
-										className: "inline-flex items-center gap-1.5 rounded-xl bg-[#0e7c9b] px-3 py-2 text-xs font-semibold text-white active:scale-95",
+										className: "inline-flex items-center gap-1.5 rounded-xl bg-[#0ea5e9] px-3 py-2 text-xs font-semibold text-white active:scale-95",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "size-3.5" }), "Inviter"]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -8164,7 +8637,7 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 										type: "button",
 										onClick: () => setShowQr((s) => !s),
 										"aria-label": "Afficher le QR code",
-										className: `flex size-9 items-center justify-center rounded-xl border active:scale-95 ${showQr ? "border-[#0f1d2a] bg-[#0f1d2a] text-white" : "border-slate-200 bg-white text-slate-700"}`,
+										className: `flex size-9 items-center justify-center rounded-xl border active:scale-95 ${showQr ? "border-[#0b1f3a] bg-[#0b1f3a] text-white" : "border-slate-200 bg-white text-slate-700"}`,
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(QrCode, { className: "size-4" })
 									})
 								]
@@ -8232,7 +8705,7 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 									children: QUICK_PINGS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => void handleQuickPing(p.kind, p.label),
-										className: `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${p.urgent ? "border-red-200 bg-red-50 text-red-700" : "border-slate-200 bg-white text-slate-800 hover:border-[#0e7c9b]"}`,
+										className: `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${p.urgent ? "border-red-200 bg-red-50 text-red-700" : "border-slate-200 bg-white text-slate-800 hover:border-[#0ea5e9]"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: p.emoji }), p.shortLabel]
 									}, p.kind))
 								}),
@@ -8292,9 +8765,11 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 										className: "flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-white px-3 py-2.5 shadow-[0_1px_2px_rgba(15,29,42,0.04)]",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
-											disabled: !hasPos,
-											onClick: () => hasPos && onLocateMember(m),
-											className: "flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-75",
+											onClick: () => {
+												if (!isMe && onSelectFriend) onSelectFriend(m);
+												else if (hasPos) onLocateMember(m);
+											},
+											className: "flex min-w-0 flex-1 items-center gap-2.5 text-left",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: `flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ${SKIER_BG[m.colorIndex % SKIER_BG.length]} ${rel.stale ? "opacity-65" : ""}`,
 												children: m.name.slice(0, 1).toUpperCase()
@@ -8374,7 +8849,7 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 											timeStr
 										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: `max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${isMe ? "rounded-br-sm bg-[#0f1d2a] text-white" : "rounded-bl-sm border border-slate-200 bg-white text-slate-900"}`,
+										className: `max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${isMe ? "rounded-br-sm bg-[#0b1f3a] text-white" : "rounded-bl-sm border border-slate-200 bg-white text-slate-900"}`,
 										children: msg.body
 									})]
 								}, msg.id);
@@ -8388,12 +8863,12 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 								onChange: (e) => setChatText(e.target.value),
 								maxLength: 400,
 								placeholder: "Écrire au groupe…",
-								className: "flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0e7c9b] focus:bg-white"
+								className: "flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "submit",
 								disabled: sendingMsg || !chatText.trim(),
 								"aria-label": "Envoyer",
-								className: "flex size-11 shrink-0 items-center justify-center rounded-2xl bg-[#0e7c9b] text-white active:scale-95 disabled:opacity-40",
+								className: "flex size-11 shrink-0 items-center justify-center rounded-2xl bg-[#0ea5e9] text-white active:scale-95 disabled:opacity-40",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "size-4" })
 							})]
 						})]
@@ -8401,6 +8876,289 @@ function FriendsSheet({ creds, members, pings, messages, syncStatus, error, busy
 				]
 			})
 		})]
+	});
+}
+function GlacierLogo({ className = "size-8" }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		xmlns: "http://www.w3.org/2000/svg",
+		viewBox: "0 0 64 64",
+		className,
+		role: "img",
+		"aria-label": "Isola Piste",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				width: "64",
+				height: "64",
+				rx: "14",
+				fill: "#0B1F3A"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M7 46 L22 24 L27 30 L19 39 Z",
+				fill: "#FFFFFF"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M17 42 L33 13 L34 29 L24 39 Z",
+				fill: "#FFFFFF"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M33 13 L43 31 L36 30 L33 25 Z",
+				fill: "#DCE9F7"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M39 31 L44 25 L57 44 L49 39 L43 33 Z",
+				fill: "#FFFFFF"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M8 47 C15 40, 22 35, 29 31 L27 36 C21 40, 15 44, 11 49 Z",
+				fill: "#0EA5E9"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M13 51 C19 45, 26 40, 34 36 C36 34, 37 32, 34 30 L38 30 C41 33, 40 37, 35 40 C29 44, 23 47, 19 51 Z",
+				fill: "#38BDF8"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M22 51 C28 47, 34 43, 38 39 C40 38, 41 35, 38 33 L36 32 C37 34, 37 36, 34 38 C30 41, 26 45, 22 51 Z",
+				fill: "#FFFFFF"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+				d: "M40 31 L44 28 L57 47 L51 46 L40 35 Z",
+				fill: "#FF5A1F"
+			})
+		]
+	});
+}
+var LEVEL_OPTIONS = [
+	{
+		id: "all",
+		label: "Tous niveaux"
+	},
+	{
+		id: "no_black",
+		label: "Sans noires"
+	},
+	{
+		id: "easy",
+		label: "Vertes & Bleues"
+	}
+];
+function RoutePlannerCard({ start, end, level, gpsAvailable, plan, activeLeg, useAltRoute, onStartChange, onEndChange, onSwap, onLevelChange, onToggleAlt, onClose }) {
+	const [editing, setEditing] = (0, import_react.useState)(end ? null : "end");
+	const [query, setQuery] = (0, import_react.useState)("");
+	const [minimized, setMinimized] = (0, import_react.useState)(false);
+	const results = (0, import_react.useMemo)(() => {
+		return searchCatalogItems(query.trim(), "all").slice(0, 8);
+	}, [query]);
+	const pickCatalogItem = (item) => {
+		if (editing === "start") {
+			const pt = departureOf(item);
+			onStartChange({
+				kind: "point",
+				lon: pt.lon,
+				lat: pt.lat,
+				label: item.name,
+				itemId: item.id
+			});
+		} else if (editing === "end") {
+			const pt = arrivalOf(item);
+			onEndChange({
+				kind: "point",
+				lon: pt.lon,
+				lat: pt.lat,
+				label: item.name,
+				itemId: item.id
+			});
+		}
+		setEditing(null);
+		setQuery("");
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "pointer-events-auto rounded-2xl border border-[#d9e5f2] bg-white/98 p-3 text-[#0b1f3a] shadow-[0_12px_32px_rgba(11,31,58,0.16)] backdrop-blur-md",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex min-w-0 items-center gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "flex size-6 shrink-0 items-center justify-center rounded-lg bg-[#0b1f3a] text-[#38bdf8]",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-3.5" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate text-xs font-bold text-[#0b1f3a]",
+						children: end ? `Itinéraire → ${end.label}` : "Calculer un itinéraire"
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setMinimized((m) => !m),
+						"aria-label": minimized ? "Déplier l'itinéraire" : "Réduire l'itinéraire",
+						className: "flex size-7 items-center justify-center rounded-full bg-[#f4f8fc] text-[#475b74] hover:bg-[#e0f2fe]",
+						children: minimized ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronDown, { className: "size-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "size-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						"aria-label": "Fermer l'itinéraire",
+						className: "flex size-7 items-center justify-center rounded-full bg-[#f4f8fc] text-[#475b74] hover:bg-slate-200",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-4" })
+					})]
+				})]
+			}),
+			!minimized && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "mt-2.5 space-y-2",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0 flex-1 space-y-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									setEditing((cur) => cur === "start" ? null : "start");
+									setQuery("");
+								},
+								className: `flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${editing === "start" ? "border-[#0ea5e9] bg-[#e0f2fe]/60" : "border-[#d9e5f2] bg-[#f4f8fc] hover:border-[#0ea5e9]/60"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "size-2 shrink-0 rounded-full bg-[#0ea5e9]" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "shrink-0 text-[10px] font-bold uppercase tracking-wide text-[#64748b]",
+										children: "Départ"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "min-w-0 flex-1 truncate font-semibold text-[#0b1f3a]",
+										children: start.kind === "gps" ? gpsAvailable ? "Ma position GPS" : "Front de Neige (GPS inactif)" : start.label
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									setEditing((cur) => cur === "end" ? null : "end");
+									setQuery("");
+								},
+								className: `flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${editing === "end" ? "border-[#ff5a1f] bg-[#fff1eb]/60" : "border-[#d9e5f2] bg-[#f4f8fc] hover:border-[#ff5a1f]/60"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "size-2 shrink-0 rounded-full bg-[#ff5a1f]" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "shrink-0 text-[10px] font-bold uppercase tracking-wide text-[#64748b]",
+										children: "Arrivée"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `min-w-0 flex-1 truncate font-semibold ${end ? "text-[#0b1f3a]" : "text-[#94a3b8]"}`,
+										children: end ? end.label : "Choisir un resto, une remontée ou piste…"
+									})
+								]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onSwap,
+							disabled: !end,
+							title: "Inverser départ et arrivée",
+							"aria-label": "Inverser départ et arrivée",
+							className: "flex size-9 shrink-0 items-center justify-center rounded-xl border border-[#d9e5f2] bg-[#f4f8fc] text-[#0b1f3a] transition hover:border-[#0ea5e9] hover:bg-[#e0f2fe] disabled:opacity-40",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpDown, { className: "size-4" })
+						})]
+					}),
+					editing && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-xl border border-[#bae6fd] bg-white p-2 shadow-inner",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-1.5 rounded-lg border border-[#d9e5f2] bg-[#f4f8fc] px-2.5 py-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "size-3.5 text-[#64748b]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								autoFocus: true,
+								value: query,
+								onChange: (e) => setQuery(e.target.value),
+								placeholder: editing === "start" ? "Chercher un point de départ (resto, remontée, piste)…" : "Chercher une destination…",
+								className: "min-w-0 flex-1 bg-transparent text-xs font-medium text-[#0b1f3a] placeholder:text-[#94a3b8] outline-none"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "mt-1.5 max-h-44 space-y-0.5 overflow-y-auto",
+							children: [editing === "start" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									onStartChange({
+										kind: "gps",
+										label: "Ma position GPS"
+									});
+									setEditing(null);
+									setQuery("");
+								},
+								className: "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[#0369a1] hover:bg-[#e0f2fe]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LocateFixed, { className: "size-3.5 shrink-0 text-[#0ea5e9]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Ma position GPS ", gpsAvailable ? "(en direct)" : "(ou Front de Neige)"] })]
+							}), results.map((item) => {
+								const spec = item.kind === "lift" ? liftSpecFor(item.segIds) : null;
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => pickCatalogItem(item),
+									className: "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-[#f4f8fc]",
+									children: [
+										item.kind === "piste" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2.5 shrink-0 rounded-full ${diffBarClass(item.difficulty)}` }),
+										item.kind === "lift" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "shrink-0 rounded bg-[#0b1f3a] px-1 py-0.5 text-[9px] font-bold text-white",
+											children: spec?.shortCode ?? "RM"
+										}),
+										item.kind === "poi" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "flex size-4 shrink-0 items-center justify-center rounded-full bg-[#fff1eb] text-[#ff5a1f]",
+											children: isFoodPoi(item) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Utensils, { className: "size-2.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mountain, { className: "size-2.5" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "min-w-0 flex-1 truncate font-semibold text-[#0b1f3a]",
+											children: item.name
+										})
+									]
+								}, item.id);
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex items-center gap-1",
+						children: LEVEL_OPTIONS.map((opt) => {
+							const active = level === opt.id;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => onLevelChange(opt.id),
+								className: `flex-1 rounded-xl px-2 py-1.5 text-[11px] font-bold transition ${active ? "bg-[#0b1f3a] text-white shadow-sm" : "bg-[#f4f8fc] text-[#475b74] hover:bg-[#e0f2fe] hover:text-[#0369a1]"}`,
+								children: opt.label
+							}, opt.id);
+						})
+					})
+				]
+			}),
+			end && plan && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "mt-2.5 border-t border-[#e8f0f7] pt-2",
+				children: plan.ok && activeLeg ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-xs font-bold text-[#0b1f3a]",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[#0ea5e9]",
+								children: formatDuration(activeLeg.seconds)
+							}),
+							" · ",
+							formatKm(activeLeg.distanceM),
+							" · ",
+							activeLeg.steps.filter((s) => s.kind !== "link").length,
+							" étapes"
+						]
+					}), plan.alt && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onToggleAlt,
+						className: "rounded-full border border-[#0ea5e9]/40 bg-[#e0f2fe] px-2.5 py-0.5 text-[11px] font-bold text-[#0369a1]",
+						children: useAltRoute ? "Trajet principal" : "Variante"
+					})]
+				}), activeLeg.steps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "mt-1.5 flex flex-wrap items-center gap-1",
+					children: activeLeg.steps.filter((s) => s.kind !== "link").slice(0, 7).map((step, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "inline-flex items-center gap-1 rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[11px] font-semibold text-[#0b1f3a]",
+						children: [step.kind === "piste" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2 rounded-full ${diffBarClass(step.difficulty)}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[10px]",
+							children: "🚡"
+						}), step.name]
+					}, `${step.segId}-${i}`))
+				})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "rounded-xl bg-[#fff1eb] px-2.5 py-1.5 text-xs font-semibold text-[#c2410c]",
+					children: !plan.ok ? plan.reason : ""
+				})
+			})
+		]
 	});
 }
 var SECTORS = [
@@ -8641,17 +9399,18 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 		const minS = Math.max(fitScale.current, .02) * .7;
 		const maxS = Math.max(fitScale.current, .02) * 16;
 		const bottomPad = focusRequest.bottomPad ?? 0;
-		const usableH = Math.max(180, size.h - bottomPad - 110);
-		const usableW = Math.max(180, size.w - 72);
+		const topPad = 104;
+		const usableH = Math.max(160, size.h - bottomPad - topPad);
+		const usableW = Math.max(180, size.w - 64);
+		const offsetScreenY = Math.max(0, (bottomPad - topPad) / 2);
 		if (focusRequest.bounds) {
 			const sw = project(focusRequest.bounds.minLon, focusRequest.bounds.minLat);
 			const ne = project(focusRequest.bounds.maxLon, focusRequest.bounds.maxLat);
-			const spanX = Math.max(180, Math.abs(ne.x - sw.x));
-			const spanY = Math.max(180, Math.abs(ne.y - sw.y));
+			const spanX = Math.max(160, Math.abs(ne.x - sw.x));
+			const spanY = Math.max(160, Math.abs(ne.y - sw.y));
 			const rawScale = Math.min(usableW * .78 / spanX, usableH * .72 / spanY);
-			const targetScale = Math.max(minS * 1.4, Math.min(maxS * .75, rawScale));
+			const targetScale = Math.max(minS * 1.35, Math.min(maxS * .78, rawScale));
 			const cx = (sw.x + ne.x) / 2;
-			const offsetScreenY = bottomPad * .32;
 			const cy = (sw.y + ne.y) / 2 - offsetScreenY / targetScale;
 			animateTo({
 				cx,
@@ -8662,7 +9421,6 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 			const p = project(focusRequest.point.lon, focusRequest.point.lat);
 			const desiredZoom = focusRequest.point.minZoom ?? 2.4;
 			const targetScale = Math.min(maxS, Math.max(viewRef.current.scale, fitScale.current * desiredZoom));
-			const offsetScreenY = bottomPad * .3;
 			animateTo({
 				cx: p.x,
 				cy: p.y - offsetScreenY / targetScale,
@@ -8882,6 +9640,15 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 	const zoom = view.scale / Math.max(fitScale.current, .001);
 	const px = (n) => n / view.scale;
 	const selectedSet = (0, import_react.useMemo)(() => new Set(selectedSegIds), [selectedSegIds]);
+	const selectedEndpoints = (0, import_react.useMemo)(() => {
+		if (selectedSegIds.length === 0) return null;
+		const ep = endpointsOfSegments(selectedSegIds);
+		if (!ep) return null;
+		return {
+			top: project(ep.top[0], ep.top[1]),
+			bottom: project(ep.bottom[0], ep.bottom[1])
+		};
+	}, [selectedSegIds]);
 	const tiles = (0, import_react.useMemo)(() => collectTiles(view, size, base), [
 		view,
 		size,
@@ -9152,6 +9919,106 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 							})
 						] }, item.seg.id);
 					}),
+					selectedSegIds.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [
+						projected.pistes.filter((item) => selectedSet.has(item.seg.id)).map((item) => {
+							const color = pisteStrokeColor(item.seg.difficulty);
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+									d: item.path,
+									fill: "none",
+									stroke: "#0ea5e9",
+									strokeOpacity: .34,
+									strokeWidth: px(20),
+									strokeLinecap: "round",
+									strokeLinejoin: "round"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+									d: item.path,
+									fill: "none",
+									stroke: "#ff5a1f",
+									strokeOpacity: .9,
+									strokeWidth: px(12.5),
+									strokeLinecap: "round",
+									strokeLinejoin: "round"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+									d: item.path,
+									fill: "none",
+									stroke: "#ffffff",
+									strokeWidth: px(8.4),
+									strokeLinecap: "round",
+									strokeLinejoin: "round"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+									d: item.path,
+									fill: "none",
+									stroke: color,
+									strokeWidth: px(5.2),
+									strokeLinecap: "round",
+									strokeLinejoin: "round"
+								})
+							] }, `hl-piste-${item.seg.id}`);
+						}),
+						projected.lifts.filter((item) => selectedSet.has(item.seg.id)).map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+								d: item.path,
+								fill: "none",
+								stroke: "#0ea5e9",
+								strokeOpacity: .38,
+								strokeWidth: px(19),
+								strokeLinecap: "round"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+								d: item.path,
+								fill: "none",
+								stroke: "#0ea5e9",
+								strokeOpacity: .92,
+								strokeWidth: px(11),
+								strokeLinecap: "round"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+								d: item.path,
+								fill: "none",
+								stroke: "#ffffff",
+								strokeWidth: px(6.8),
+								strokeLinecap: "round"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+								d: item.path,
+								fill: "none",
+								stroke: "#0b1f3a",
+								strokeWidth: px(3.6),
+								strokeDasharray: `${px(6)} ${px(3.5)}`,
+								strokeLinecap: "round"
+							})
+						] }, `hl-lift-${item.seg.id}`)),
+						selectedEndpoints && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+								cx: selectedEndpoints.top.x,
+								cy: -selectedEndpoints.top.y,
+								r: px(10),
+								fill: "#0ea5e9",
+								fillOpacity: .28,
+								className: "animate-map-pulse"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+								cx: selectedEndpoints.top.x,
+								cy: -selectedEndpoints.top.y,
+								r: px(6.2),
+								fill: "#0b1f3a",
+								stroke: "#ffffff",
+								strokeWidth: px(2.4)
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+								cx: selectedEndpoints.bottom.x,
+								cy: -selectedEndpoints.bottom.y,
+								r: px(6.2),
+								fill: "#ff5a1f",
+								stroke: "#ffffff",
+								strokeWidth: px(2.4)
+							})
+						] })
+					] }),
 					routePath && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
 						d: routePath,
 						fill: "none",
@@ -9204,8 +10071,8 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 									width: w,
 									height: h,
 									rx: h / 2,
-									fill: lbl.selected ? "#0f1d2a" : "rgba(255,255,255,0.95)",
-									stroke: lbl.selected ? "#facc15" : lbl.color,
+									fill: lbl.selected ? "#0b1f3a" : "rgba(255,255,255,0.95)",
+									stroke: lbl.selected ? "#0ea5e9" : lbl.color,
 									strokeWidth: px(lbl.selected ? 1.8 : 1.1)
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
@@ -9238,7 +10105,7 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 								width: w,
 								height: h,
 								rx: px(5),
-								fill: lbl.selected ? "#eab308" : "#0f1d2a",
+								fill: lbl.selected ? "#0ea5e9" : "#0b1f3a",
 								stroke: "#ffffff",
 								strokeWidth: px(1.3)
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
@@ -9247,7 +10114,7 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 								textAnchor: "middle",
 								fontSize: px(9),
 								fontWeight: 700,
-								fill: lbl.selected ? "#0f1d2a" : "#ffffff",
+								fill: lbl.selected ? "#ffffff" : "#ffffff",
 								children: fullText
 							})]
 						}, lbl.id);
@@ -9277,7 +10144,7 @@ function PisteMap({ meFix, meColor, follow, onFollowToggle, onUserInteract, budd
 									width: labelW,
 									height: px(15.5),
 									rx: px(7.75),
-									fill: poi.selected ? "#ea580c" : "rgba(255,247,237,0.96)",
+									fill: poi.selected ? "#ff5a1f" : "rgba(255,247,237,0.96)",
 									stroke: "#ea580c",
 									strokeWidth: px(1)
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
@@ -9892,7 +10759,13 @@ function SkiApp() {
 	const [outing, setOuting] = (0, import_react.useState)(() => typeof window !== "undefined" ? loadOuting() : EMPTY_OUTING);
 	const outingRef = (0, import_react.useRef)(outing);
 	outingRef.current = outing;
-	const [routeTarget, setRouteTarget] = (0, import_react.useState)(null);
+	const [routeOpen, setRouteOpen] = (0, import_react.useState)(false);
+	const [routeStart, setRouteStart] = (0, import_react.useState)({
+		kind: "gps",
+		label: "Ma position GPS"
+	});
+	const [routeEnd, setRouteEnd] = (0, import_react.useState)(null);
+	const [skierLevel, setSkierLevel] = (0, import_react.useState)("all");
 	const [routePlan, setRoutePlan] = (0, import_react.useState)(null);
 	const [useAltRoute, setUseAltRoute] = (0, import_react.useState)(false);
 	const [pingToast, setPingToast] = (0, import_react.useState)(null);
@@ -10055,19 +10928,6 @@ function SkiApp() {
 			setWakeLockActive(false);
 		};
 	}, [wakeLockWanted, wakeLockSupported]);
-	(0, import_react.useEffect)(() => {
-		if (!routeTarget) {
-			setRoutePlan(null);
-			return;
-		}
-		const plan = planRoute(meFix?.lon ?? resort.pois[0]?.lon ?? 7.14976, meFix?.lat ?? resort.pois[0]?.lat ?? 44.18946, routeTarget.lon, routeTarget.lat);
-		setRoutePlan(plan);
-		setUseAltRoute(false);
-	}, [
-		routeTarget,
-		meFix?.lon,
-		meFix?.lat
-	]);
 	const triggerFocus = (0, import_react.useCallback)((req) => {
 		focusSeq.current += 1;
 		setFollow(false);
@@ -10076,33 +10936,132 @@ function SkiApp() {
 			id: focusSeq.current
 		});
 	}, []);
+	const userOrigin = (0, import_react.useMemo)(() => ({
+		lon: meFix?.lon ?? resort.pois[0]?.lon ?? 7.14976,
+		lat: meFix?.lat ?? resort.pois[0]?.lat ?? 44.18946
+	}), [meFix?.lon, meFix?.lat]);
+	(0, import_react.useEffect)(() => {
+		if (!routeEnd) {
+			setRoutePlan(null);
+			return;
+		}
+		const plan = planRoute(routeStart.kind === "gps" ? userOrigin.lon : routeStart.lon, routeStart.kind === "gps" ? userOrigin.lat : routeStart.lat, routeEnd.kind === "gps" ? userOrigin.lon : routeEnd.lon, routeEnd.kind === "gps" ? userOrigin.lat : routeEnd.lat, { level: skierLevel });
+		setRoutePlan(plan);
+		setUseAltRoute(false);
+		if (plan.ok && plan.line.length >= 2) {
+			const b = boundsOfLine(plan.line);
+			if (b) triggerFocus({
+				bounds: b,
+				bottomPad: 140
+			});
+		}
+	}, [
+		routeStart,
+		routeEnd,
+		skierLevel,
+		userOrigin.lon,
+		userOrigin.lat,
+		triggerFocus
+	]);
 	const selectCatalogItem = (0, import_react.useCallback)((item) => {
 		setSearchFocused(false);
 		setSheet({
 			kind: "detail",
 			item
 		});
+		const vh = typeof window !== "undefined" ? window.innerHeight : 780;
+		const bottomPad = Math.round(vh * .37) + 66;
 		triggerFocus({
 			bounds: boundsOfCatalogItem(item),
-			bottomPad: 280
+			bottomPad
 		});
 	}, [triggerFocus]);
 	const handleRouteToItem = (0, import_react.useCallback)((item) => {
-		const arrival = item.kind === "lift" ? arrivalOf(item) : {
-			lon: item.lon,
-			lat: item.lat
-		};
-		setRouteTarget({
+		const arrival = arrivalOf(item);
+		setRouteEnd({
+			kind: "point",
 			lon: arrival.lon,
 			lat: arrival.lat,
-			label: item.name
+			label: item.name,
+			itemId: item.id
 		});
+		setRouteOpen(true);
 		setSheet(null);
-		triggerFocus({
-			bounds: boundsOfCatalogItem(item),
-			bottomPad: 150
+	}, []);
+	const handleStartFromItem = (0, import_react.useCallback)((item) => {
+		const dep = departureOf(item);
+		setRouteStart({
+			kind: "point",
+			lon: dep.lon,
+			lat: dep.lat,
+			label: item.name,
+			itemId: item.id
 		});
+		setRouteOpen(true);
+		setSheet(null);
+	}, []);
+	const handleSwapRoute = (0, import_react.useCallback)(() => {
+		if (!routeEnd) return;
+		const prevStart = routeStart;
+		setRouteStart(routeEnd);
+		setRouteEnd(prevStart);
+	}, [routeStart, routeEnd]);
+	const openFriendSheet = (0, import_react.useCallback)((member) => {
+		setSearchFocused(false);
+		setSheet({
+			kind: "friend",
+			memberId: member.id
+		});
+		if (member.lon != null && member.lat != null) {
+			const vh = typeof window !== "undefined" ? window.innerHeight : 780;
+			triggerFocus({
+				point: {
+					lon: member.lon,
+					lat: member.lat,
+					minZoom: 2.8
+				},
+				bottomPad: Math.round(vh * .36) + 66
+			});
+		}
 	}, [triggerFocus]);
+	const handleRouteToFriend = (0, import_react.useCallback)((friend) => {
+		if (friend.lon == null || friend.lat == null) return;
+		setRouteStart({
+			kind: "gps",
+			label: "Ma position GPS"
+		});
+		setRouteEnd({
+			kind: "point",
+			lon: friend.lon,
+			lat: friend.lat,
+			label: friend.name
+		});
+		setRouteOpen(true);
+		setSheet(null);
+	}, []);
+	const handleProposeMeetup = (0, import_react.useCallback)(async (friend, spot) => {
+		const firstName = friend.name.trim().split(/\s+/)[0] || friend.name;
+		const kind = spot.kind === "food" ? "resto" : "meet";
+		await Promise.all([session.sendPing({
+			kind,
+			label: `Rendez-vous à ${spot.name} (mi-chemin)`,
+			lon: spot.lon,
+			lat: spot.lat,
+			segName: spot.name
+		}), session.sendMessage(`📍 Point de rencontre proposé à ${spot.name} avec ${firstName} (Toi ~${formatDuration(spot.userSeconds)} · ${firstName} ~${formatDuration(spot.friendSeconds)})`)]);
+		setRouteStart({
+			kind: "gps",
+			label: "Ma position GPS"
+		});
+		setRouteEnd({
+			kind: "point",
+			lon: spot.lon,
+			lat: spot.lat,
+			label: spot.name
+		});
+		setRouteOpen(true);
+		setSheet(null);
+	}, [session]);
 	const handleMapTap = (0, import_react.useCallback)((hit) => {
 		setSearchFocused(false);
 		if (hit.type === "segment") {
@@ -10115,17 +11074,7 @@ function SkiApp() {
 			if (found) selectCatalogItem(found);
 		} else if (hit.type === "peer") {
 			const m = session.members.find((x) => x.id === hit.peerId);
-			if (m && m.lon != null && m.lat != null) {
-				triggerFocus({
-					point: {
-						lon: m.lon,
-						lat: m.lat,
-						minZoom: 2.8
-					},
-					bottomPad: 120
-				});
-				setSheet({ kind: "friends" });
-			}
+			if (m) openFriendSheet(m);
 		} else if (hit.type === "ping") {
 			const p = session.pings.find((x) => x.id === hit.pingId);
 			if (p) {
@@ -10142,6 +11091,7 @@ function SkiApp() {
 		}
 	}, [
 		selectCatalogItem,
+		openFriendSheet,
 		session.members,
 		session.pings,
 		triggerFocus
@@ -10203,9 +11153,9 @@ function SkiApp() {
 		if (!routePlan || !routePlan.ok) return null;
 		return useAltRoute && routePlan.alt ? routePlan.alt : routePlan;
 	}, [routePlan, useAltRoute]);
-	const selectedSegIds = sheet?.kind === "detail" ? sheet.item.segIds : [];
+	const selectedSegIds = (0, import_react.useMemo)(() => sheet?.kind === "detail" ? allSegmentIdsForItem(sheet.item) : [], [sheet]);
 	const selectedPoiId = sheet?.kind === "detail" && sheet.item.kind === "poi" ? sheet.item.id : null;
-	const meColor = session.creds != null ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})` : "#0e7c9b";
+	const meColor = session.creds != null ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})` : "#0ea5e9";
 	const handleCreateSession = async (name) => {
 		try {
 			localStorage.setItem(NAME_STORAGE_KEY, name);
@@ -10249,7 +11199,7 @@ function SkiApp() {
 		});
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "relative h-[100dvh] w-full overflow-hidden bg-[#eaf2f7] text-slate-900",
+		className: "relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PisteMap, {
 				meFix,
@@ -10272,9 +11222,22 @@ function SkiApp() {
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "pointer-events-auto relative",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-lg backdrop-blur-md",
+							className: "flex items-center gap-2 rounded-2xl border border-[#d9e5f2] bg-white/96 px-2.5 py-2 shadow-[0_8px_24px_rgba(11,31,58,0.14)] backdrop-blur-md",
 							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "size-4 shrink-0 text-slate-400" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0b1f3a] py-1 pr-2.5 pl-1 text-white shadow-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(GlacierLogo, { className: "size-6 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "hidden leading-none sm:block",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "font-display text-xs font-bold tracking-wider text-white",
+											children: "ISOLA PISTE"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "text-[9px] font-semibold tracking-widest text-[#38bdf8]",
+											children: "2000"
+										})]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "size-4 shrink-0 text-[#64748b]" }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: searchQuery,
@@ -10283,8 +11246,8 @@ function SkiApp() {
 										setSearchQuery(e.target.value);
 										setSearchFocused(true);
 									},
-									placeholder: "Rechercher piste, remontée, resto…",
-									className: "min-w-0 flex-1 bg-transparent text-sm font-medium text-slate-900 placeholder:text-slate-400 outline-none"
+									placeholder: "Piste, remontée, resto…",
+									className: "min-w-0 flex-1 bg-transparent text-sm font-medium text-[#0b1f3a] placeholder:text-[#94a3b8] outline-none"
 								}),
 								searchQuery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
@@ -10293,12 +11256,22 @@ function SkiApp() {
 										setSearchFocused(false);
 									},
 									"aria-label": "Effacer la recherche",
-									className: "flex size-6 items-center justify-center rounded-full bg-slate-100 text-slate-500",
+									className: "flex size-6 items-center justify-center rounded-full bg-[#f4f8fc] text-[#64748b]",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-3.5" })
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "hidden rounded-lg bg-[#0f1d2a] px-2 py-0.5 font-display text-xs font-bold tracking-wider text-white sm:inline-block",
-									children: "ISOLA 2000"
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										setSearchFocused(false);
+										setRouteOpen((o) => !o);
+									},
+									"aria-label": "Calculer un itinéraire",
+									title: "Itinéraire Départ → Arrivée",
+									className: `flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold transition active:scale-95 ${routeOpen || routeEnd ? "bg-[#0ea5e9] text-white shadow-xs" : "bg-[#f4f8fc] text-[#0b1f3a] hover:bg-[#e0f2fe] hover:text-[#0369a1]"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "hidden xs:inline sm:inline",
+										children: "Trajet"
+									})]
 								})
 							]
 						}), searchFocused && quickSearchResults.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -10314,7 +11287,7 @@ function SkiApp() {
 										children: [
 											item.kind === "piste" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}` }),
 											item.kind === "lift" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "shrink-0 rounded-md bg-[#0f1d2a] px-1.5 py-0.5 text-[10px] font-bold text-white",
+												className: "shrink-0 rounded-md bg-[#0b1f3a] px-1.5 py-0.5 text-[10px] font-bold text-white",
 												children: spec?.shortCode ?? "RM"
 											}),
 											item.kind === "poi" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -10333,7 +11306,7 @@ function SkiApp() {
 											})
 										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "shrink-0 text-[11px] font-semibold text-[#0e7c9b]",
+										className: "shrink-0 text-[11px] font-semibold text-[#0ea5e9]",
 										children: "Zoomer"
 									})]
 								}, item.id);
@@ -10374,13 +11347,13 @@ function SkiApp() {
 										setFollow(true);
 									}
 								},
-								className: `rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${gpsEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-[#0f1d2a] text-white"}`,
+								className: `rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${gpsEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-[#0b1f3a] text-white"}`,
 								children: gpsEnabled ? "GPS ON" : "Activer GPS"
 							})]
 						})]
 					}),
 					pingToast && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0e7c9b]/30 bg-[#0f1d2a] px-3.5 py-2.5 text-white shadow-xl",
+						className: "pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0ea5e9]/30 bg-[#0b1f3a] px-3.5 py-2.5 text-white shadow-xl",
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "min-w-0 flex-1",
@@ -10404,7 +11377,7 @@ function SkiApp() {
 									locatePing(pingToast);
 									setPingToast(null);
 								},
-								className: "shrink-0 rounded-xl bg-[#0e7c9b] px-3 py-1.5 text-xs font-semibold text-white",
+								className: "shrink-0 rounded-xl bg-[#0ea5e9] px-3 py-1.5 text-xs font-semibold text-white",
 								children: "Voir"
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -10416,52 +11389,23 @@ function SkiApp() {
 							})
 						]
 					}),
-					routeTarget && routePlan && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "pointer-events-auto rounded-2xl border border-slate-200 bg-white/96 p-3 shadow-lg backdrop-blur-md",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-start justify-between gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "min-w-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-1.5 text-xs font-bold text-[#0e7c9b]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "size-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Itinéraire vers ", routeTarget.label] })]
-								}), routePlan.ok && activeLeg ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-									className: "mt-0.5 text-xs font-semibold text-slate-700",
-									children: [
-										formatDuration(activeLeg.seconds),
-										" · ",
-										formatKm(activeLeg.distanceM),
-										" ·",
-										" ",
-										activeLeg.steps.filter((s) => s.kind !== "link").length,
-										" étapes"
-									]
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-0.5 text-xs text-amber-700",
-									children: !routePlan.ok ? routePlan.reason : ""
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => setRouteTarget(null),
-								"aria-label": "Fermer l'itinéraire",
-								className: "flex size-7 items-center justify-center rounded-full bg-slate-100 text-slate-600",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "size-4" })
-							})]
-						}), routePlan.ok && activeLeg && activeLeg.steps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "mt-2 flex flex-wrap items-center gap-1",
-							children: [activeLeg.steps.filter((s) => s.kind !== "link").slice(0, 6).map((step, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800",
-								children: [step.kind === "piste" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-2 rounded-full ${diffBarClass(step.difficulty)}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10px] font-bold text-slate-500",
-									children: "🚡"
-								}), step.name]
-							}, `${step.segId}-${i}`)), routePlan.alt && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => setUseAltRoute((v) => !v),
-								className: "ml-auto rounded-full border border-[#0e7c9b]/30 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#0e7c9b]",
-								children: useAltRoute ? "Trajet principal" : "Variante"
-							})]
-						})]
+					(routeOpen || routeEnd) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RoutePlannerCard, {
+						start: routeStart,
+						end: routeEnd,
+						level: skierLevel,
+						gpsAvailable: gpsEnabled && Boolean(meFix),
+						plan: routePlan,
+						activeLeg,
+						useAltRoute,
+						onStartChange: setRouteStart,
+						onEndChange: setRouteEnd,
+						onSwap: handleSwapRoute,
+						onLevelChange: setSkierLevel,
+						onToggleAlt: () => setUseAltRoute((v) => !v),
+						onClose: () => {
+							setRouteOpen(false);
+							setRouteEnd(null);
+						}
 					})
 				]
 			}),
@@ -10473,6 +11417,7 @@ function SkiApp() {
 						inSession: Boolean(session.creds),
 						onClose: () => setSheet(null),
 						onRouteTo: handleRouteToItem,
+						onStartFrom: handleStartFromItem,
 						onSelectItem: selectCatalogItem,
 						onPingHere: async (item) => {
 							const kind = isFoodPoi(item) ? "resto" : "meet";
@@ -10487,6 +11432,21 @@ function SkiApp() {
 							setSheet({ kind: "friends" });
 						}
 					}),
+					sheet?.kind === "friend" && (() => {
+						const friend = session.members.find((m) => m.id === sheet.memberId);
+						if (!friend) return null;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FriendActionSheet, {
+							friend,
+							userPos: userOrigin,
+							gpsActive: gpsEnabled && Boolean(meFix),
+							skierLevel,
+							onChangeLevel: setSkierLevel,
+							onRouteToFriend: handleRouteToFriend,
+							onProposeMeetup: handleProposeMeetup,
+							onLocateFriend: locateMember,
+							onClose: () => setSheet(null)
+						});
+					})(),
 					sheet?.kind === "domain" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -10531,7 +11491,7 @@ function SkiApp() {
 									].map((f) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
 										onClick: () => setDomainFilter(f.id),
-										className: `shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${domainFilter === f.id ? "bg-[#0f1d2a] text-white" : "bg-slate-100 text-slate-700"}`,
+										className: `shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${domainFilter === f.id ? "bg-[#0b1f3a] text-white" : "bg-slate-100 text-slate-700"}`,
 										children: f.label
 									}, f.id))
 								})
@@ -10549,7 +11509,7 @@ function SkiApp() {
 										children: [
 											item.kind === "piste" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}` }),
 											item.kind === "lift" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "shrink-0 rounded-lg bg-[#0f1d2a] px-2 py-0.5 text-[11px] font-bold text-white",
+												className: "shrink-0 rounded-lg bg-[#0b1f3a] px-2 py-0.5 text-[11px] font-bold text-white",
 												children: spec?.shortCode ?? "RM"
 											}),
 											item.kind === "poi" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -10600,6 +11560,7 @@ function SkiApp() {
 						}),
 						onSendMessage: session.sendMessage,
 						onLocateMember: locateMember,
+						onSelectFriend: openFriendSheet,
 						onLocatePing: locatePing,
 						onChatOpenChange: session.setChatOpen,
 						onClose: () => setSheet(null)
@@ -10681,7 +11642,7 @@ function SkiApp() {
 													startedAt: Date.now()
 												});
 											},
-											className: "flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] py-3 text-sm font-semibold text-white active:scale-[0.98]",
+											className: "flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] py-3 text-sm font-semibold text-white active:scale-[0.98]",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "size-4 fill-current" }), "Démarrer l'enregistrement"]
 										}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
@@ -10713,7 +11674,7 @@ function SkiApp() {
 												type: "button",
 												disabled: !wakeLockSupported,
 												onClick: () => setWakeLockWanted((w) => !w),
-												className: `rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${wakeLockWanted ? "bg-[#0e7c9b] text-white" : "bg-slate-200 text-slate-700"}`,
+												className: `rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${wakeLockWanted ? "bg-[#0ea5e9] text-white" : "bg-slate-200 text-slate-700"}`,
 												children: wakeLockWanted ? "Actif" : "Off"
 											})]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -10730,7 +11691,7 @@ function SkiApp() {
 										className: "flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-center gap-2.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Route, { className: "size-4 text-[#0e7c9b]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Route, { className: "size-4 text-[#0ea5e9]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 												className: "text-xs font-bold text-slate-900",
 												children: "Calculer un itinéraire A → B"
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -10786,7 +11747,7 @@ function NavTab({ active, icon, label, badge, dot, onClick }) {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 		type: "button",
 		onClick,
-		className: `relative flex flex-col items-center justify-center gap-0.5 rounded-2xl transition active:scale-95 ${active ? "text-[#0e7c9b]" : "text-slate-500"}`,
+		className: `relative flex flex-col items-center justify-center gap-0.5 rounded-2xl transition active:scale-95 ${active ? "text-[#0ea5e9]" : "text-slate-500"}`,
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "relative",
 			children: [

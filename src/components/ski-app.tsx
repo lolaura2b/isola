@@ -17,7 +17,10 @@ import {
   X,
 } from "lucide-react";
 import { DetailSheet } from "@/components/detail-sheet";
+import { FriendActionSheet } from "@/components/friend-action-sheet";
 import { FriendsSheet } from "@/components/friends-sheet";
+import { GlacierLogo } from "@/components/glacier-logo";
+import { RoutePlannerCard, type RouteEndpoint } from "@/components/route-planner-card";
 import {
   PisteMap,
   type BuddyDot,
@@ -26,16 +29,20 @@ import {
   type TapHit,
 } from "@/components/piste-map";
 import {
+  allSegmentIdsForItem,
   boundsOfCatalogItem,
+  boundsOfLine,
   isFoodPoi,
   searchCatalogItems,
   type DomainFilter,
 } from "@/lib/domain-helpers";
 import { formatDuration, formatKm, formatKmh, haversine } from "@/lib/geo";
 import { liftSpecFor } from "@/lib/lift-specs";
+import type { MeetupRecommendation } from "@/lib/meetup";
 import {
   arrivalOf,
   catalog,
+  departureOf,
   matchHere,
   planRoute,
   pois,
@@ -45,6 +52,7 @@ import {
   type Difficulty,
   type Match,
   type RoutePlan,
+  type SkierLevel,
 } from "@/lib/network";
 import {
   QUICK_PINGS,
@@ -71,7 +79,8 @@ type Sheet =
   | { kind: "domain" }
   | { kind: "friends" }
   | { kind: "outing" }
-  | { kind: "detail"; item: CatalogItem };
+  | { kind: "detail"; item: CatalogItem }
+  | { kind: "friend"; memberId: string };
 
 type LiveFix = MapFix & { ts: number; speed: number; ele: number | null; segId?: string };
 
@@ -242,9 +251,13 @@ export function SkiApp() {
   outingRef.current = outing;
 
   // Route calculator (A -> B)
-  const [routeTarget, setRouteTarget] = useState<{ lon: number; lat: number; label: string } | null>(
-    null,
-  );
+  const [routeOpen, setRouteOpen] = useState(false);
+  const [routeStart, setRouteStart] = useState<RouteEndpoint>({
+    kind: "gps",
+    label: "Ma position GPS",
+  });
+  const [routeEnd, setRouteEnd] = useState<RouteEndpoint | null>(null);
+  const [skierLevel, setSkierLevel] = useState<SkierLevel>("all");
   const [routePlan, setRoutePlan] = useState<RoutePlan | null>(null);
   const [useAltRoute, setUseAltRoute] = useState(false);
 
@@ -451,48 +464,120 @@ export function SkiApp() {
     };
   }, [wakeLockWanted, wakeLockSupported]);
 
-  // Recalculate route when target or position changes
-  useEffect(() => {
-    if (!routeTarget) {
-      setRoutePlan(null);
-      return;
-    }
-    const fromLon = meFix?.lon ?? resort.pois[0]?.lon ?? 7.14976;
-    const fromLat = meFix?.lat ?? resort.pois[0]?.lat ?? 44.18946;
-    const plan = planRoute(fromLon, fromLat, routeTarget.lon, routeTarget.lat);
-    setRoutePlan(plan);
-    setUseAltRoute(false);
-  }, [routeTarget, meFix?.lon, meFix?.lat]);
-
   const triggerFocus = useCallback((req: Omit<FocusRequest, "id">) => {
     focusSeq.current += 1;
     setFollow(false);
     setFocusRequest({ ...req, id: focusSeq.current });
   }, []);
 
+  const userOrigin = useMemo(
+    () => ({
+      lon: meFix?.lon ?? resort.pois[0]?.lon ?? 7.14976,
+      lat: meFix?.lat ?? resort.pois[0]?.lat ?? 44.18946,
+    }),
+    [meFix?.lon, meFix?.lat],
+  );
+
+  // Recalculate route when start, destination, skier level, or GPS position changes
+  useEffect(() => {
+    if (!routeEnd) {
+      setRoutePlan(null);
+      return;
+    }
+    const fromLon = routeStart.kind === "gps" ? userOrigin.lon : routeStart.lon;
+    const fromLat = routeStart.kind === "gps" ? userOrigin.lat : routeStart.lat;
+    const toLon = routeEnd.kind === "gps" ? userOrigin.lon : routeEnd.lon;
+    const toLat = routeEnd.kind === "gps" ? userOrigin.lat : routeEnd.lat;
+    const plan = planRoute(fromLon, fromLat, toLon, toLat, { level: skierLevel });
+    setRoutePlan(plan);
+    setUseAltRoute(false);
+    if (plan.ok && plan.line.length >= 2) {
+      const b = boundsOfLine(plan.line);
+      if (b) triggerFocus({ bounds: b, bottomPad: 140 });
+    }
+  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus]);
+
   const selectCatalogItem = useCallback(
     (item: CatalogItem) => {
       setSearchFocused(false);
       setSheet({ kind: "detail", item });
+      const vh = typeof window !== "undefined" ? window.innerHeight : 780;
+      // Reserve bottom space for the compact ~37dvh sheet + 66px nav bar so the highlighted piste sits centered above it
+      const bottomPad = Math.round(vh * 0.37) + 66;
       triggerFocus({
         bounds: boundsOfCatalogItem(item),
-        bottomPad: 280,
+        bottomPad,
       });
     },
     [triggerFocus],
   );
 
-  const handleRouteToItem = useCallback(
-    (item: CatalogItem) => {
-      const arrival = item.kind === "lift" ? arrivalOf(item) : { lon: item.lon, lat: item.lat };
-      setRouteTarget({ lon: arrival.lon, lat: arrival.lat, label: item.name });
-      setSheet(null);
-      triggerFocus({
-        bounds: boundsOfCatalogItem(item),
-        bottomPad: 150,
-      });
+  const handleRouteToItem = useCallback((item: CatalogItem) => {
+    const arrival = arrivalOf(item);
+    setRouteEnd({ kind: "point", lon: arrival.lon, lat: arrival.lat, label: item.name, itemId: item.id });
+    setRouteOpen(true);
+    setSheet(null);
+  }, []);
+
+  const handleStartFromItem = useCallback((item: CatalogItem) => {
+    const dep = departureOf(item);
+    setRouteStart({ kind: "point", lon: dep.lon, lat: dep.lat, label: item.name, itemId: item.id });
+    setRouteOpen(true);
+    setSheet(null);
+  }, []);
+
+  const handleSwapRoute = useCallback(() => {
+    if (!routeEnd) return;
+    const prevStart = routeStart;
+    setRouteStart(routeEnd);
+    setRouteEnd(prevStart);
+  }, [routeStart, routeEnd]);
+
+  const openFriendSheet = useCallback(
+    (member: SessionMember) => {
+      setSearchFocused(false);
+      setSheet({ kind: "friend", memberId: member.id });
+      if (member.lon != null && member.lat != null) {
+        const vh = typeof window !== "undefined" ? window.innerHeight : 780;
+        triggerFocus({
+          point: { lon: member.lon, lat: member.lat, minZoom: 2.8 },
+          bottomPad: Math.round(vh * 0.36) + 66,
+        });
+      }
     },
     [triggerFocus],
+  );
+
+  const handleRouteToFriend = useCallback((friend: SessionMember) => {
+    if (friend.lon == null || friend.lat == null) return;
+    setRouteStart({ kind: "gps", label: "Ma position GPS" });
+    setRouteEnd({ kind: "point", lon: friend.lon, lat: friend.lat, label: friend.name });
+    setRouteOpen(true);
+    setSheet(null);
+  }, []);
+
+  const handleProposeMeetup = useCallback(
+    async (friend: SessionMember, spot: MeetupRecommendation) => {
+      const firstName = friend.name.trim().split(/\s+/)[0] || friend.name;
+      const kind: QuickPingKind = spot.kind === "food" ? "resto" : "meet";
+      await Promise.all([
+        session.sendPing({
+          kind,
+          label: `Rendez-vous à ${spot.name} (mi-chemin)`,
+          lon: spot.lon,
+          lat: spot.lat,
+          segName: spot.name,
+        }),
+        session.sendMessage(
+          `📍 Point de rencontre proposé à ${spot.name} avec ${firstName} (Toi ~${formatDuration(spot.userSeconds)} · ${firstName} ~${formatDuration(spot.friendSeconds)})`,
+        ),
+      ]);
+      setRouteStart({ kind: "gps", label: "Ma position GPS" });
+      setRouteEnd({ kind: "point", lon: spot.lon, lat: spot.lat, label: spot.name });
+      setRouteOpen(true);
+      setSheet(null);
+    },
+    [session],
   );
 
   const handleMapTap = useCallback(
@@ -508,10 +593,7 @@ export function SkiApp() {
         if (found) selectCatalogItem(found);
       } else if (hit.type === "peer") {
         const m = session.members.find((x) => x.id === hit.peerId);
-        if (m && m.lon != null && m.lat != null) {
-          triggerFocus({ point: { lon: m.lon, lat: m.lat, minZoom: 2.8 }, bottomPad: 120 });
-          setSheet({ kind: "friends" });
-        }
+        if (m) openFriendSheet(m);
       } else if (hit.type === "ping") {
         const p = session.pings.find((x) => x.id === hit.pingId);
         if (p) {
@@ -522,7 +604,7 @@ export function SkiApp() {
         }
       }
     },
-    [selectCatalogItem, session.members, session.pings, triggerFocus],
+    [selectCatalogItem, openFriendSheet, session.members, session.pings, triggerFocus],
   );
 
   const handleFollowToggle = useCallback(() => {
@@ -588,14 +670,14 @@ export function SkiApp() {
     return useAltRoute && routePlan.alt ? routePlan.alt : routePlan;
   }, [routePlan, useAltRoute]);
 
-  const selectedSegIds = sheet?.kind === "detail" ? sheet.item.segIds : [];
+  const selectedSegIds = useMemo(() => (sheet?.kind === "detail" ? allSegmentIdsForItem(sheet.item) : []), [sheet]);
   const selectedPoiId =
     sheet?.kind === "detail" && sheet.item.kind === "poi" ? sheet.item.id : null;
 
   const meColor =
     session.creds != null
       ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})`
-      : "#0e7c9b";
+      : "#0ea5e9";
 
   const handleCreateSession = async (name: string) => {
     try {
@@ -634,7 +716,7 @@ export function SkiApp() {
   };
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#eaf2f7] text-slate-900">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900">
       {/* Full-bleed Interactive Alpine Ski Map */}
       <PisteMap
         meFix={meFix}
@@ -654,10 +736,21 @@ export function SkiApp() {
 
       {/* Top Floating Bar: Search + Live GPS Telemetry */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto flex max-w-lg flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
-        {/* Search Input Pill */}
+        {/* Glacier Pro Brand Header + Search Input Pill */}
         <div className="pointer-events-auto relative">
-          <div className="flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-lg backdrop-blur-md">
-            <Search className="size-4 shrink-0 text-slate-400" />
+          <div className="flex items-center gap-2 rounded-2xl border border-[#d9e5f2] bg-white/96 px-2.5 py-2 shadow-[0_8px_24px_rgba(11,31,58,0.14)] backdrop-blur-md">
+            <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0b1f3a] py-1 pr-2.5 pl-1 text-white shadow-xs">
+              <GlacierLogo className="size-6 shrink-0" />
+              <div className="hidden leading-none sm:block">
+                <div className="font-display text-xs font-bold tracking-wider text-white">
+                  ISOLA PISTE
+                </div>
+                <div className="text-[9px] font-semibold tracking-widest text-[#38bdf8]">
+                  2000
+                </div>
+              </div>
+            </div>
+            <Search className="size-4 shrink-0 text-[#64748b]" />
             <input
               type="text"
               value={searchQuery}
@@ -666,8 +759,8 @@ export function SkiApp() {
                 setSearchQuery(e.target.value);
                 setSearchFocused(true);
               }}
-              placeholder="Rechercher piste, remontée, resto…"
-              className="min-w-0 flex-1 bg-transparent text-sm font-medium text-slate-900 placeholder:text-slate-400 outline-none"
+              placeholder="Piste, remontée, resto…"
+              className="min-w-0 flex-1 bg-transparent text-sm font-medium text-[#0b1f3a] placeholder:text-[#94a3b8] outline-none"
             />
             {searchQuery && (
               <button
@@ -677,14 +770,28 @@ export function SkiApp() {
                   setSearchFocused(false);
                 }}
                 aria-label="Effacer la recherche"
-                className="flex size-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"
+                className="flex size-6 items-center justify-center rounded-full bg-[#f4f8fc] text-[#64748b]"
               >
                 <X className="size-3.5" />
               </button>
             )}
-            <span className="hidden rounded-lg bg-[#0f1d2a] px-2 py-0.5 font-display text-xs font-bold tracking-wider text-white sm:inline-block">
-              ISOLA 2000
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchFocused(false);
+                setRouteOpen((o) => !o);
+              }}
+              aria-label="Calculer un itinéraire"
+              title="Itinéraire Départ → Arrivée"
+              className={`flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold transition active:scale-95 ${
+                routeOpen || routeEnd
+                  ? "bg-[#0ea5e9] text-white shadow-xs"
+                  : "bg-[#f4f8fc] text-[#0b1f3a] hover:bg-[#e0f2fe] hover:text-[#0369a1]"
+              }`}
+            >
+              <Navigation className="size-3.5" />
+              <span className="hidden xs:inline sm:inline">Trajet</span>
+            </button>
           </div>
 
           {/* Instant Search Dropdown */}
@@ -704,7 +811,7 @@ export function SkiApp() {
                         <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
                       )}
                       {item.kind === "lift" && (
-                        <span className="shrink-0 rounded-md bg-[#0f1d2a] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        <span className="shrink-0 rounded-md bg-[#0b1f3a] px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {spec?.shortCode ?? "RM"}
                         </span>
                       )}
@@ -732,7 +839,7 @@ export function SkiApp() {
                         </div>
                       </div>
                     </div>
-                    <span className="shrink-0 text-[11px] font-semibold text-[#0e7c9b]">Zoomer</span>
+                    <span className="shrink-0 text-[11px] font-semibold text-[#0ea5e9]">Zoomer</span>
                   </button>
                 );
               })}
@@ -796,7 +903,7 @@ export function SkiApp() {
               className={`rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
                 gpsEnabled
                   ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  : "bg-[#0f1d2a] text-white"
+                  : "bg-[#0b1f3a] text-white"
               }`}
             >
               {gpsEnabled ? "GPS ON" : "Activer GPS"}
@@ -806,7 +913,7 @@ export function SkiApp() {
 
         {/* Incoming Ping Toast */}
         {pingToast && (
-          <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0e7c9b]/30 bg-[#0f1d2a] px-3.5 py-2.5 text-white shadow-xl">
+          <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0ea5e9]/30 bg-[#0b1f3a] px-3.5 py-2.5 text-white shadow-xl">
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-bold">
                 {QUICK_PINGS.find((q) => q.kind === pingToast.kind)?.emoji ?? "📍"}{" "}
@@ -823,7 +930,7 @@ export function SkiApp() {
                   locatePing(pingToast);
                   setPingToast(null);
                 }}
-                className="shrink-0 rounded-xl bg-[#0e7c9b] px-3 py-1.5 text-xs font-semibold text-white"
+                className="shrink-0 rounded-xl bg-[#0ea5e9] px-3 py-1.5 text-xs font-semibold text-white"
               >
                 Voir
               </button>
@@ -839,65 +946,26 @@ export function SkiApp() {
           </div>
         )}
 
-        {/* Active Route Card */}
-        {routeTarget && routePlan && (
-          <div className="pointer-events-auto rounded-2xl border border-slate-200 bg-white/96 p-3 shadow-lg backdrop-blur-md">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#0e7c9b]">
-                  <Navigation className="size-3.5" />
-                  <span>Itinéraire vers {routeTarget.label}</span>
-                </div>
-                {routePlan.ok && activeLeg ? (
-                  <p className="mt-0.5 text-xs font-semibold text-slate-700">
-                    {formatDuration(activeLeg.seconds)} · {formatKm(activeLeg.distanceM)} ·{" "}
-                    {activeLeg.steps.filter((s) => s.kind !== "link").length} étapes
-                  </p>
-                ) : (
-                  <p className="mt-0.5 text-xs text-amber-700">
-                    {!routePlan.ok ? routePlan.reason : ""}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setRouteTarget(null)}
-                aria-label="Fermer l'itinéraire"
-                className="flex size-7 items-center justify-center rounded-full bg-slate-100 text-slate-600"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-            {routePlan.ok && activeLeg && activeLeg.steps.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-1">
-                {activeLeg.steps
-                  .filter((s) => s.kind !== "link")
-                  .slice(0, 6)
-                  .map((step, i) => (
-                    <span
-                      key={`${step.segId}-${i}`}
-                      className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800"
-                    >
-                      {step.kind === "piste" ? (
-                        <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
-                      ) : (
-                        <span className="text-[10px] font-bold text-slate-500">🚡</span>
-                      )}
-                      {step.name}
-                    </span>
-                  ))}
-                {routePlan.alt && (
-                  <button
-                    type="button"
-                    onClick={() => setUseAltRoute((v) => !v)}
-                    className="ml-auto rounded-full border border-[#0e7c9b]/30 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#0e7c9b]"
-                  >
-                    {useAltRoute ? "Trajet principal" : "Variante"}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+        {/* Free Start -> Destination Route Planner Card */}
+        {(routeOpen || routeEnd) && (
+          <RoutePlannerCard
+            start={routeStart}
+            end={routeEnd}
+            level={skierLevel}
+            gpsAvailable={gpsEnabled && Boolean(meFix)}
+            plan={routePlan}
+            activeLeg={activeLeg}
+            useAltRoute={useAltRoute}
+            onStartChange={setRouteStart}
+            onEndChange={setRouteEnd}
+            onSwap={handleSwapRoute}
+            onLevelChange={setSkierLevel}
+            onToggleAlt={() => setUseAltRoute((v) => !v)}
+            onClose={() => {
+              setRouteOpen(false);
+              setRouteEnd(null);
+            }}
+          />
         )}
       </div>
 
@@ -909,6 +977,7 @@ export function SkiApp() {
             inSession={Boolean(session.creds)}
             onClose={() => setSheet(null)}
             onRouteTo={handleRouteToItem}
+            onStartFrom={handleStartFromItem}
             onSelectItem={selectCatalogItem}
             onPingHere={async (item) => {
               const kind: QuickPingKind = isFoodPoi(item) ? "resto" : "meet";
@@ -926,6 +995,24 @@ export function SkiApp() {
             }}
           />
         )}
+
+        {sheet?.kind === "friend" && (() => {
+          const friend = session.members.find((m) => m.id === sheet.memberId);
+          if (!friend) return null;
+          return (
+            <FriendActionSheet
+              friend={friend}
+              userPos={userOrigin}
+              gpsActive={gpsEnabled && Boolean(meFix)}
+              skierLevel={skierLevel}
+              onChangeLevel={setSkierLevel}
+              onRouteToFriend={handleRouteToFriend}
+              onProposeMeetup={handleProposeMeetup}
+              onLocateFriend={locateMember}
+              onClose={() => setSheet(null)}
+            />
+          );
+        })()}
 
         {sheet?.kind === "domain" && (
           <div className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md">
@@ -966,7 +1053,7 @@ export function SkiApp() {
                     onClick={() => setDomainFilter(f.id)}
                     className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                       domainFilter === f.id
-                        ? "bg-[#0f1d2a] text-white"
+                        ? "bg-[#0b1f3a] text-white"
                         : "bg-slate-100 text-slate-700"
                     }`}
                   >
@@ -991,7 +1078,7 @@ export function SkiApp() {
                         <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
                       )}
                       {item.kind === "lift" && (
-                        <span className="shrink-0 rounded-lg bg-[#0f1d2a] px-2 py-0.5 text-[11px] font-bold text-white">
+                        <span className="shrink-0 rounded-lg bg-[#0b1f3a] px-2 py-0.5 text-[11px] font-bold text-white">
                           {spec?.shortCode ?? "RM"}
                         </span>
                       )}
@@ -1055,6 +1142,7 @@ export function SkiApp() {
             onSendPing={(kind, label) => session.sendPing({ kind, label })}
             onSendMessage={session.sendMessage}
             onLocateMember={locateMember}
+            onSelectFriend={openFriendSheet}
             onLocatePing={locatePing}
             onChatOpenChange={session.setChatOpen}
             onClose={() => setSheet(null)}
@@ -1115,7 +1203,7 @@ export function SkiApp() {
                       if (!gpsEnabled) setGpsEnabled(true);
                       setOuting({ ...EMPTY_OUTING, active: true, startedAt: Date.now() });
                     }}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] py-3 text-sm font-semibold text-white active:scale-[0.98]"
+                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] py-3 text-sm font-semibold text-white active:scale-[0.98]"
                   >
                     <Play className="size-4 fill-current" />
                     Démarrer l&apos;enregistrement
@@ -1167,7 +1255,7 @@ export function SkiApp() {
                     disabled={!wakeLockSupported}
                     onClick={() => setWakeLockWanted((w) => !w)}
                     className={`rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                      wakeLockWanted ? "bg-[#0e7c9b] text-white" : "bg-slate-200 text-slate-700"
+                      wakeLockWanted ? "bg-[#0ea5e9] text-white" : "bg-slate-200 text-slate-700"
                     }`}
                   >
                     {wakeLockWanted ? "Actif" : "Off"}
@@ -1188,7 +1276,7 @@ export function SkiApp() {
                 className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left"
               >
                 <div className="flex items-center gap-2.5">
-                  <Route className="size-4 text-[#0e7c9b]" />
+                  <Route className="size-4 text-[#0ea5e9]" />
                   <div>
                     <div className="text-xs font-bold text-slate-900">
                       Calculer un itinéraire A → B
@@ -1273,7 +1361,7 @@ function NavTab({
       type="button"
       onClick={onClick}
       className={`relative flex flex-col items-center justify-center gap-0.5 rounded-2xl transition active:scale-95 ${
-        active ? "text-[#0e7c9b]" : "text-slate-500"
+        active ? "text-[#0ea5e9]" : "text-slate-500"
       }`}
     >
       <div className="relative">

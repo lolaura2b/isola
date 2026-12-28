@@ -1,6 +1,6 @@
 import { haversine } from "./geo.ts";
 import { LIFT_SPECS, liftSpecFor, type LiftSpec } from "./lift-specs.ts";
-import { catalog, pois, resort, segmentById, type CatalogItem, type Difficulty } from "./network.ts";
+import { catalog, pois, resort, segmentById, type CatalogItem, type Difficulty, type Segment } from "./network.ts";
 
 export type GeoBounds = {
   minLon: number;
@@ -43,9 +43,74 @@ export function boundsOfSegments(segIds: string[]): GeoBounds | null {
   return { minLon, maxLon, minLat, maxLat };
 }
 
+
+/**
+ * Returns ALL segment IDs belonging to a piste or lift across resort.json
+ * (matching both item.segIds and any additional segments sharing the same kind & normalized name),
+ * so multi-segment pistes and lifts are highlighted and framed in full from top to bottom.
+ */
+export function allSegmentIdsForItem(item: CatalogItem): string[] {
+  if (item.kind === "poi") return [];
+  const ids = new Set<string>(item.segIds);
+  const targetName = normalizeSearch(item.name);
+  if (targetName) {
+    for (const seg of resort.segments) {
+      if (seg.kind !== item.kind) continue;
+      if (normalizeSearch(seg.name) === targetName) {
+        ids.add(seg.id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+export function allSegmentsOfItem(item: CatalogItem): Segment[] {
+  const ids = allSegmentIdsForItem(item);
+  const out: Segment[] = [];
+  for (const id of ids) {
+    const seg = segmentById(id);
+    if (seg) out.push(seg);
+  }
+  return out;
+}
+
+export function endpointsOfSegments(
+  segIds: string[],
+): { top: [number, number]; bottom: [number, number] } | null {
+  let highest: [number, number, number] | null = null;
+  let lowest: [number, number, number] | null = null;
+  for (const id of segIds) {
+    const seg = segmentById(id);
+    if (!seg || seg.coords.length === 0) continue;
+    for (const c of seg.coords) {
+      if (!highest || c[2] > highest[2]) highest = c;
+      if (!lowest || c[2] < lowest[2]) lowest = c;
+    }
+  }
+  if (!highest || !lowest) return null;
+  return { top: [highest[0], highest[1]], bottom: [lowest[0], lowest[1]] };
+}
+
+export function boundsOfLine(line: [number, number][]): GeoBounds | null {
+  if (line.length === 0) return null;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [lon, lat] of line) {
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  }
+  if (!Number.isFinite(minLon)) return null;
+  return { minLon, maxLon, minLat, maxLat };
+}
+
 export function boundsOfCatalogItem(item: CatalogItem): GeoBounds {
-  if (item.segIds.length > 0) {
-    const b = boundsOfSegments(item.segIds);
+  const allIds = allSegmentIdsForItem(item);
+  if (allIds.length > 0) {
+    const b = boundsOfSegments(allIds);
     if (b) return b;
   }
   // Small bounding box around a single POI point (~180m span)

@@ -5,7 +5,7 @@ import { LIFT_SPECS } from "@/lib/lift-specs";
 import { resort, type Difficulty, type Segment } from "@/lib/network";
 import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
 import { SKIER_VAR } from "@/lib/ski";
-import type { GeoBounds } from "@/lib/domain-helpers";
+import { endpointsOfSegments, type GeoBounds } from "@/lib/domain-helpers";
 
 export type MapFix = {
   lon: number;
@@ -325,26 +325,26 @@ export function PisteMap({
     const minS = Math.max(fitScale.current, 0.02) * 0.7;
     const maxS = Math.max(fitScale.current, 0.02) * 16;
     const bottomPad = focusRequest.bottomPad ?? 0;
-    const usableH = Math.max(180, size.h - bottomPad - 110);
-    const usableW = Math.max(180, size.w - 72);
+    const topPad = 104;
+    const usableH = Math.max(160, size.h - bottomPad - topPad);
+    const usableW = Math.max(180, size.w - 64);
+    const offsetScreenY = Math.max(0, (bottomPad - topPad) / 2);
 
     if (focusRequest.bounds) {
       const sw = project(focusRequest.bounds.minLon, focusRequest.bounds.minLat);
       const ne = project(focusRequest.bounds.maxLon, focusRequest.bounds.maxLat);
-      const spanX = Math.max(180, Math.abs(ne.x - sw.x));
-      const spanY = Math.max(180, Math.abs(ne.y - sw.y));
+      const spanX = Math.max(160, Math.abs(ne.x - sw.x));
+      const spanY = Math.max(160, Math.abs(ne.y - sw.y));
       const rawScale = Math.min((usableW * 0.78) / spanX, (usableH * 0.72) / spanY);
-      const targetScale = Math.max(minS * 1.4, Math.min(maxS * 0.75, rawScale));
+      const targetScale = Math.max(minS * 1.35, Math.min(maxS * 0.78, rawScale));
       const cx = (sw.x + ne.x) / 2;
-      // Offset slightly downward in world Y so item centers in the visible area above bottom sheet
-      const offsetScreenY = bottomPad * 0.32;
+      // Shift camera center so the full bounding box sits centered in the visible map area above the bottom sheet
       const cy = (sw.y + ne.y) / 2 - offsetScreenY / targetScale;
       animateTo({ cx, cy, scale: targetScale });
     } else if (focusRequest.point) {
       const p = project(focusRequest.point.lon, focusRequest.point.lat);
       const desiredZoom = focusRequest.point.minZoom ?? 2.4;
       const targetScale = Math.min(maxS, Math.max(viewRef.current.scale, fitScale.current * desiredZoom));
-      const offsetScreenY = bottomPad * 0.3;
       animateTo({ cx: p.x, cy: p.y - offsetScreenY / targetScale, scale: targetScale });
     }
   }, [focusRequest, size.w, size.h, animateTo]);
@@ -550,6 +550,15 @@ export function PisteMap({
   const zoom = view.scale / Math.max(fitScale.current, 0.001);
   const px = (n: number) => n / view.scale;
   const selectedSet = useMemo(() => new Set(selectedSegIds), [selectedSegIds]);
+  const selectedEndpoints = useMemo(() => {
+    if (selectedSegIds.length === 0) return null;
+    const ep = endpointsOfSegments(selectedSegIds);
+    if (!ep) return null;
+    return {
+      top: project(ep.top[0], ep.top[1]),
+      bottom: project(ep.bottom[0], ep.bottom[1]),
+    };
+  }, [selectedSegIds]);
   const tiles = useMemo(() => collectTiles(view, size, base), [view, size, base]);
 
   const routePath = useMemo(() => {
@@ -869,6 +878,120 @@ export function PisteMap({
           );
         })}
 
+        {/* Selected Piste / Lift Top-of-Stack Multi-Segment Glow Highlight */}
+        {selectedSegIds.length > 0 && (
+          <g>
+            {projected.pistes
+              .filter((item) => selectedSet.has(item.seg.id))
+              .map((item) => {
+                const color = pisteStrokeColor(item.seg.difficulty);
+                return (
+                  <g key={`hl-piste-${item.seg.id}`}>
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#0ea5e9"
+                      strokeOpacity={0.34}
+                      strokeWidth={px(20)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#ff5a1f"
+                      strokeOpacity={0.9}
+                      strokeWidth={px(12.5)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={px(8.4)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={item.path}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={px(5.2)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                );
+              })}
+            {projected.lifts
+              .filter((item) => selectedSet.has(item.seg.id))
+              .map((item) => (
+                <g key={`hl-lift-${item.seg.id}`}>
+                  <path
+                    d={item.path}
+                    fill="none"
+                    stroke="#0ea5e9"
+                    strokeOpacity={0.38}
+                    strokeWidth={px(19)}
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={item.path}
+                    fill="none"
+                    stroke="#0ea5e9"
+                    strokeOpacity={0.92}
+                    strokeWidth={px(11)}
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={item.path}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={px(6.8)}
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={item.path}
+                    fill="none"
+                    stroke="#0b1f3a"
+                    strokeWidth={px(3.6)}
+                    strokeDasharray={`${px(6)} ${px(3.5)}`}
+                    strokeLinecap="round"
+                  />
+                </g>
+              ))}
+            {selectedEndpoints && (
+              <g>
+                <circle
+                  cx={selectedEndpoints.top.x}
+                  cy={-selectedEndpoints.top.y}
+                  r={px(10)}
+                  fill="#0ea5e9"
+                  fillOpacity={0.28}
+                  className="animate-map-pulse"
+                />
+                <circle
+                  cx={selectedEndpoints.top.x}
+                  cy={-selectedEndpoints.top.y}
+                  r={px(6.2)}
+                  fill="#0b1f3a"
+                  stroke="#ffffff"
+                  strokeWidth={px(2.4)}
+                />
+                <circle
+                  cx={selectedEndpoints.bottom.x}
+                  cy={-selectedEndpoints.bottom.y}
+                  r={px(6.2)}
+                  fill="#ff5a1f"
+                  stroke="#ffffff"
+                  strokeWidth={px(2.4)}
+                />
+              </g>
+            )}
+          </g>
+        )}
+
         {/* Active Route Overlay */}
         {routePath && (
           <g>
@@ -928,8 +1051,8 @@ export function PisteMap({
                 width={w}
                 height={h}
                 rx={h / 2}
-                fill={lbl.selected ? "#0f1d2a" : "rgba(255,255,255,0.95)"}
-                stroke={lbl.selected ? "#facc15" : lbl.color}
+                fill={lbl.selected ? "#0b1f3a" : "rgba(255,255,255,0.95)"}
+                stroke={lbl.selected ? "#0ea5e9" : lbl.color}
                 strokeWidth={px(lbl.selected ? 1.8 : 1.1)}
               />
               <circle
@@ -965,7 +1088,7 @@ export function PisteMap({
                 width={w}
                 height={h}
                 rx={px(5)}
-                fill={lbl.selected ? "#eab308" : "#0f1d2a"}
+                fill={lbl.selected ? "#0ea5e9" : "#0b1f3a"}
                 stroke="#ffffff"
                 strokeWidth={px(1.3)}
               />
@@ -975,7 +1098,7 @@ export function PisteMap({
                 textAnchor="middle"
                 fontSize={px(9)}
                 fontWeight={700}
-                fill={lbl.selected ? "#0f1d2a" : "#ffffff"}
+                fill={lbl.selected ? "#ffffff" : "#ffffff"}
               >
                 {fullText}
               </text>
@@ -1005,7 +1128,7 @@ export function PisteMap({
                     width={labelW}
                     height={px(15.5)}
                     rx={px(7.75)}
-                    fill={poi.selected ? "#ea580c" : "rgba(255,247,237,0.96)"}
+                    fill={poi.selected ? "#ff5a1f" : "rgba(255,247,237,0.96)"}
                     stroke="#ea580c"
                     strokeWidth={px(1)}
                   />

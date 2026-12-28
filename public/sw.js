@@ -1,6 +1,6 @@
 /* Isola Piste V1 Service Worker — caches app shell assets cleanly without bulk-caching third-party map tiles. */
-const CACHE_NAME = "isola-piste-shell-v1";
-const APP_SHELL = ["/", "/favicon.svg", "/icon-192.png", "/icon-512.png"];
+const CACHE_NAME = "isola-piste-shell-v1-1";
+const APP_SHELL = ["/", "/favicon.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

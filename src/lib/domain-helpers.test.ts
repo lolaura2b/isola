@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  allSegmentIdsForItem,
   boundsOfCatalogItem,
+  endpointsOfSegments,
   searchCatalogItems,
   servedPistesOfLift,
 } from "./domain-helpers.ts";
@@ -44,5 +46,20 @@ describe("domain-helpers: search, bbox zoom & served pistes", () => {
     const menePistes = servedPistesOfLift(["w23082026"]);
     assert.ok(menePistes.some((p) => p.item.name === "Clairière"));
     assert.ok(menePistes.some((p) => p.item.name === "Lou Mesclun"));
+  });
+
+  it("resolves ALL segments and top/bottom endpoints for multi-segment pistes and lifts", () => {
+    const avenue = searchCatalogItems("Avenue", "piste").find((i) => i.name === "Avenue");
+    assert.ok(avenue);
+    const avenueIds = allSegmentIdsForItem(avenue);
+    assert.ok(avenueIds.length >= 3, `Expected >=3 segments for Avenue, got ${avenueIds.length}`);
+    const endpoints = endpointsOfSegments(avenueIds);
+    assert.ok(endpoints);
+    assert.ok(endpoints.top[0] !== endpoints.bottom[0] || endpoints.top[1] !== endpoints.bottom[1]);
+
+    const frontNeige = searchCatalogItems("Front de Neige 1", "lift")[0];
+    assert.ok(frontNeige);
+    const liftIds = allSegmentIdsForItem(frontNeige);
+    assert.ok(liftIds.length >= 2, `Expected >=2 segments for Front de Neige 1, got ${liftIds.length}`);
   });
 });
