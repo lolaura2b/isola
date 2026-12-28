@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CatalogItem } from "./network.ts";
 import type { OpenCount, PisteColor, ResortConditions } from "./lumiplan-status.ts";
 
@@ -33,7 +33,8 @@ export type ResortStatusPayload = {
   segments: Record<string, SegmentLiveStatus>;
 };
 
-export const RESORT_STATUS_REFRESH_MS = 3 * 60 * 1000;
+export const CLIENT_REFRESH_MS = 3 * 60 * 60 * 1000;
+export const RESORT_STATUS_REFRESH_MS = CLIENT_REFRESH_MS;
 
 export const STATUS_LABEL: Record<LiveStatusOrUnknown, string> = {
   open: "Ouvert",
@@ -90,41 +91,71 @@ function isPayload(value: unknown): value is ResortStatusPayload {
   );
 }
 
-/** Fetches /api/resort-status on mount and refreshes every 3 minutes (also when the tab becomes visible). */
-export function useResortStatus(): ResortStatusPayload | null {
+/** Fetches /api/resort-status on mount, then every 3 hours or on manual refresh. */
+export function useResortStatus(): {
+  status: ResortStatusPayload | null;
+  refresh: () => void;
+  refreshing: boolean;
+} {
   const [status, setStatus] = useState<ResortStatusPayload | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshRef = useRef<() => void>(() => {});
+  const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
     let cancelled = false;
     let controller: AbortController | null = null;
-    const load = async () => {
-      controller?.abort();
+    let timer: number | undefined;
+    let lastSuccess: number | null = null;
+
+    const isDue = () => lastSuccess === null || Date.now() - lastSuccess >= CLIENT_REFRESH_MS;
+
+    const load = async (manual = false) => {
+      if (controller) return;
       controller = new AbortController();
+      window.clearTimeout(timer);
+      setRefreshing(true);
       try {
         const res = await fetch("/api/resort-status", {
           signal: controller.signal,
           headers: { Accept: "application/json" },
+          ...(manual ? { cache: "no-store" as RequestCache } : {}),
         });
         if (!res.ok) return;
         const data: unknown = await res.json();
-        if (!cancelled && isPayload(data)) setStatus(data);
+        if (!cancelled && isPayload(data)) {
+          setStatus(data);
+          if (!data.stale) lastSuccess = Date.now();
+        }
       } catch {
         // Keep the last known status; the next refresh will retry.
+      } finally {
+        controller = null;
+        if (!cancelled) {
+          setRefreshing(false);
+          const remaining = lastSuccess === null ? 0 : CLIENT_REFRESH_MS - (Date.now() - lastSuccess);
+          timer = window.setTimeout(
+            () => void load(),
+            remaining > 0 ? Math.min(remaining, CLIENT_REFRESH_MS) : CLIENT_REFRESH_MS,
+          );
+        }
       }
     };
+
+    refreshRef.current = () => void load(true);
     void load();
-    const timer = window.setInterval(() => void load(), RESORT_STATUS_REFRESH_MS);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible" && isDue()) void load();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       controller?.abort();
-      window.clearInterval(timer);
+      refreshRef.current = () => {};
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
-  return status;
+  return { status, refresh, refreshing };
 }

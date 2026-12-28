@@ -296,7 +296,11 @@ export function SkiApp() {
   const [routePlan, setRoutePlan] = useState<RoutePlan | null>(null);
   const [useAltRoute, setUseAltRoute] = useState(false);
   const [avoidClosed, setAvoidClosed] = useState(true);
-  const resortStatus = useResortStatus();
+  const {
+    status: resortStatus,
+    refresh: refreshResortStatus,
+    refreshing: refreshingResortStatus,
+  } = useResortStatus();
   const closedSegmentIds = useMemo(
     () => closedSegmentIdsOf(resortStatus?.segments),
     [resortStatus],
@@ -1281,6 +1285,8 @@ export function SkiApp() {
             >
               <DomainOverview
                 status={resortStatus}
+                onRefresh={refreshResortStatus}
+                refreshing={refreshingResortStatus}
                 filter={domainFilter}
                 color={domainColor}
                 onColor={(color) => {
