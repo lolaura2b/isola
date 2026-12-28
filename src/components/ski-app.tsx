@@ -1009,6 +1009,7 @@ export function SkiApp() {
               onRouteToFriend={handleRouteToFriend}
               onProposeMeetup={handleProposeMeetup}
               onLocateFriend={locateMember}
+              onInspectFeature={selectCatalogItem}
               onClose={() => setSheet(null)}
             />
           );
