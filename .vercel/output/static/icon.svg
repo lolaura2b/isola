@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Isola Piste">
+  <rect width="512" height="512" fill="#0B1520"/>
+  <path fill="#F4EFE6" d="M108 392 256 132l148 260H108z"/>
+  <path fill="#147A92" d="M256 132l148 260H256z"/>
+  <path fill="none" stroke="#E6A322" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" d="M168 332 256 214l78 68"/>
+  <circle cx="334" cy="282" r="20" fill="#E6A322"/>
+</svg>

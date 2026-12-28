@@ -1,7 +1,38 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { Download, LocateFixed, Play, Search, Square, UserMinus, Users, X } from "lucide-react";
-import { PisteMap, type BuddyDot, type MapFix, type TapHit } from "@/components/piste-map";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Compass,
+  Download,
+  Map as MapIcon,
+  Mountain,
+  Navigation,
+  Play,
+  Radio,
+  Route,
+  Search,
+  Square,
+  Sun,
+  Users,
+  Utensils,
+  X,
+} from "lucide-react";
+import { DetailSheet } from "@/components/detail-sheet";
+import { FriendsSheet } from "@/components/friends-sheet";
+import {
+  PisteMap,
+  type BuddyDot,
+  type FocusRequest,
+  type MapFix,
+  type TapHit,
+} from "@/components/piste-map";
+import {
+  boundsOfCatalogItem,
+  isFoodPoi,
+  searchCatalogItems,
+  type DomainFilter,
+} from "@/lib/domain-helpers";
 import { formatDuration, formatKm, formatKmh, haversine } from "@/lib/geo";
+import { liftSpecFor } from "@/lib/lift-specs";
 import {
   arrivalOf,
   catalog,
@@ -15,30 +46,32 @@ import {
   type Match,
   type RoutePlan,
 } from "@/lib/network";
-import { useP2PRoom } from "@/lib/multiplayer/use-p2p-room";
 import {
-  SKIER_BG,
+  QUICK_PINGS,
+  formatRelativeTime,
+  type QuickPingKind,
+  type SessionFixInput,
+  type SessionMember,
+  type SessionPing,
+} from "@/lib/sessions-types";
+import {
   SKIER_VAR,
   diffBarClass,
   diffLabel,
   liftLabel,
-  makeGroupCode,
   normalizeCode,
   poiLabel,
-  roomFromCode,
-  skierIndex,
 } from "@/lib/ski";
+import { useSkiSession } from "@/lib/use-ski-session";
 
-type Mode = "idle" | "gps";
-type Role = "admin" | "member";
+type GpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
+
 type Sheet =
   | null
-  | { kind: "install" }
-  | { kind: "group" }
   | { kind: "domain" }
-  | { kind: "detail"; item: CatalogItem; point?: { lon: number; lat: number } }
-  | { kind: "route" }
-  | { kind: "session" };
+  | { kind: "friends" }
+  | { kind: "outing" }
+  | { kind: "detail"; item: CatalogItem };
 
 type LiveFix = MapFix & { ts: number; speed: number; ele: number | null; segId?: string };
 
@@ -52,7 +85,7 @@ type Visit = {
   distanceM: number;
 };
 
-type SessionState = {
+type OutingState = {
   active: boolean;
   startedAt: number | null;
   endedAt: number | null;
@@ -66,34 +99,10 @@ type SessionState = {
   open: Visit | null;
 };
 
-type Presence = {
-  lon: number;
-  lat: number;
-  speed: number;
-  heading: number | null;
-  accuracy: number;
-  segName: string | null;
-  segKind: string | null;
-  ts: number;
-  role?: Role;
-  adminId?: string | null;
-  heartbeat?: boolean;
-  palette?: Record<string, number>;
-};
+const OUTING_STORAGE_KEY = "isola-piste-outing-v1";
+const NAME_STORAGE_KEY = "isola-piste-name-v1";
 
-type Buddy = {
-  id: string;
-  name: string;
-  colorIndex: number;
-  connection: string;
-  fix: Presence | null;
-};
-
-type Target = { lon: number; lat: number; label: string; peerId?: string };
-
-const STORAGE_KEY = "isola-piste-v2";
-const BAN_KEY = "isola-piste-bans";
-const EMPTY_SESSION: SessionState = {
+const EMPTY_OUTING: OutingState = {
   active: false,
   startedAt: null,
   endedAt: null,
@@ -107,1111 +116,1178 @@ const EMPTY_SESSION: SessionState = {
   open: null,
 };
 
-function loadSelfId() {
-  const key = "isola-self";
+function loadOuting(): OutingState {
   try {
-    const existing = localStorage.getItem(key);
-    if (existing && /^p-[a-z0-9]{4,16}$/.test(existing)) return existing;
-    const id = `p-${Math.random().toString(36).slice(2, 10)}`;
-    localStorage.setItem(key, id);
-    return id;
+    const raw = localStorage.getItem(OUTING_STORAGE_KEY);
+    if (!raw) return EMPTY_OUTING;
+    return { ...EMPTY_OUTING, ...(JSON.parse(raw) as Partial<OutingState>) };
   } catch {
-    return `p-${Math.random().toString(36).slice(2, 10)}`;
+    return EMPTY_OUTING;
   }
 }
 
-function bannedRooms() {
+function loadSavedName(): string {
   try {
-    const raw = JSON.parse(localStorage.getItem(BAN_KEY) || "[]") as unknown;
-    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+    return localStorage.getItem(NAME_STORAGE_KEY) || "";
   } catch {
-    return [];
+    return "";
   }
 }
 
-function banRoom(room: string) {
-  const next = [...new Set([...bannedRooms(), room])];
-  localStorage.setItem(BAN_KEY, JSON.stringify(next));
-}
-
-function loadStore() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as {
-      name?: string;
-      room?: string | null;
-      role?: Role | null;
-      adminId?: string | null;
-      session?: SessionState;
-      palette?: Record<string, number>;
-    };
-  } catch {
-    return null;
-  }
-}
-
-function recordSample(
-  current: SessionState,
-  ev: { dt: number; moved: number; match: Match | null; ts: number; spd: number },
-): SessionState {
+function recordOutingSample(
+  current: OutingState,
+  ev: { dtMs: number; distM: number; speedMps: number; match: Match | null; now: number },
+): OutingState {
   if (!current.active) return current;
   const kind = ev.match?.kind;
-  let open = current.open;
-  let visits = current.visits;
-  if (ev.match && (kind === "piste" || kind === "lift")) {
-    if (!open || open.segId !== ev.match.segId) {
-      if (open) visits = [...visits, open];
-      open = {
+  const isPiste = kind === "piste";
+  const isLift = kind === "lift";
+  const next: OutingState = {
+    ...current,
+    distanceM: current.distanceM + (ev.distM > 1.5 && ev.distM < 180 ? ev.distM : 0),
+    pisteMs: current.pisteMs + (isPiste ? ev.dtMs : 0),
+    liftMs: current.liftMs + (isLift ? ev.dtMs : 0),
+    maxMps: isPiste ? Math.max(current.maxMps, ev.speedMps) : current.maxMps,
+    glideSum: isPiste && ev.speedMps > 1 ? current.glideSum + ev.speedMps : current.glideSum,
+    glideN: isPiste && ev.speedMps > 1 ? current.glideN + 1 : current.glideN,
+    visits: [...current.visits],
+    open: current.open ? { ...current.open } : null,
+  };
+
+  if (ev.match && (ev.match.kind === "piste" || ev.match.kind === "lift")) {
+    if (next.open && next.open.name === ev.match.name && next.open.kind === ev.match.kind) {
+      next.open.endedAt = ev.now;
+      next.open.distanceM += ev.distM > 1.5 && ev.distM < 180 ? ev.distM : 0;
+    } else {
+      if (next.open) next.visits.push(next.open);
+      next.open = {
         segId: ev.match.segId,
-        kind,
+        kind: ev.match.kind,
         name: ev.match.name,
         difficulty: ev.match.difficulty,
-        startedAt: ev.ts,
-        endedAt: ev.ts,
+        startedAt: ev.now,
+        endedAt: ev.now,
         distanceM: 0,
       };
-    } else {
-      open = { ...open, endedAt: ev.ts, distanceM: open.distanceM + ev.moved };
     }
-  } else if (open) {
-    visits = [...visits, { ...open, endedAt: ev.ts }];
-    open = null;
   }
-  let maxMps = current.maxMps;
-  let glideSum = current.glideSum;
-  let glideN = current.glideN;
-  if (kind === "piste" && ev.moved > 0 && ev.spd > maxMps && ev.spd < 36) maxMps = ev.spd;
-  if (kind === "piste" && ev.moved > 0 && ev.spd >= 1.4 && ev.spd < 36) {
-    glideSum += ev.spd;
-    glideN += 1;
-  }
-  return {
-    ...current,
-    pisteMs: current.pisteMs + (kind === "piste" ? ev.dt * 1000 : 0),
-    liftMs: current.liftMs + (kind === "lift" ? ev.dt * 1000 : 0),
-    distanceM: current.distanceM + ev.moved,
-    maxMps,
-    glideSum,
-    glideN,
-    visits,
-    open,
-  };
+  return next;
 }
 
-function finishSession(current: SessionState): SessionState {
+function finishOuting(current: OutingState): OutingState {
   const endedAt = Date.now();
   const visits = current.open ? [...current.visits, { ...current.open, endedAt }] : current.visits;
-  return { ...current, active: false, endedAt, open: null, visits };
+  return { ...current, active: false, endedAt, visits, open: null };
 }
 
-function recapText(current: SessionState) {
+function downloadOutingRecap(current: OutingState) {
   const start = current.startedAt ?? Date.now();
   const end = current.endedAt ?? Date.now();
   const avg = current.glideN > 0 ? current.glideSum / current.glideN : 0;
   const visits = current.open ? [...current.visits, current.open] : current.visits;
   const lines = [
-    "Isola Piste — récapitulatif de session",
-    `Début : ${new Date(start).toLocaleString("fr-FR")}`,
-    `Fin : ${new Date(end).toLocaleString("fr-FR")}`,
-    `Temps de ski : ${formatDuration((end - start) / 1000)}`,
-    `Temps sur les pistes : ${formatDuration(current.pisteMs / 1000)}`,
-    `Temps sur les remontées : ${formatDuration(current.liftMs / 1000)}`,
+    "Isola Piste — Récapitulatif de sortie",
+    `Date : ${new Date(start).toLocaleDateString("fr-FR")}`,
+    `Durée : ${formatDuration((end - start) / 1000)}`,
     `Distance : ${formatKm(current.distanceM)}`,
     `Vitesse max : ${formatKmh(current.maxMps)} km/h`,
-    `Vitesse moyenne sur piste : ${formatKmh(avg)} km/h`,
+    `Vitesse moyenne glisse : ${formatKmh(avg)} km/h`,
     "",
-    "Parcours, dans l'ordre",
+    "Parcours :",
+    ...visits.map((v) => {
+      const label = v.kind === "lift" ? "Remontée" : `Piste ${diffLabel(v.difficulty).toLowerCase()}`;
+      return `- ${label} · ${v.name} (${formatKm(v.distanceM)})`;
+    }),
   ];
-  if (visits.length === 0) lines.push("Aucune piste ni remontée reconnue.");
-  visits.forEach((visit, index) => {
-    const label = visit.kind === "lift" ? "Remontée" : `Piste ${diffLabel(visit.difficulty).toLowerCase()}`;
-    lines.push(
-      `${index + 1}. ${label} — ${visit.name} — ${formatDuration(Math.max(0, visit.endedAt - visit.startedAt) / 1000)} — ${formatKm(visit.distanceM)}`,
-    );
-  });
-  return lines.join("\n");
-}
-
-function downloadRecap(current: SessionState) {
-  const blob = new Blob([recapText(current)], { type: "text/plain;charset=utf-8" });
+  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  const stamp = new Date(current.startedAt ?? Date.now());
-  const pad = (n: number) => String(n).padStart(2, "0");
   const a = document.createElement("a");
   a.href = url;
-  a.download = `isola-session-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}.txt`;
-  document.body.appendChild(a);
+  a.download = `isola-piste-${new Date(start).toISOString().slice(0, 10)}.txt`;
   a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
-function statusCopy(mode: Mode, match: Match | null, gps: "idle" | "searching" | "live" | "denied" | "unavailable") {
-  if (mode === "idle") {
-    if (gps === "denied") return { title: "GPS refusé", sub: "Autorise la position pour savoir où tu skie." };
-    if (gps === "unavailable") return { title: "GPS indisponible", sub: "Sans position, la session ne peut pas enregistrer la sortie." };
-    return { title: "En attente du GPS", sub: "Active la position, puis lance une session pour enregistrer ta sortie." };
-  }
-  if (!match) return { title: "Hors piste", sub: "Aucune piste ni remontée à proximité" };
-  if (match.kind === "lift") {
-    return {
-      title: `${liftLabel(match.aerialway)} · ${match.name}`,
-      sub: match.near ? "Proche de la remontée" : "Tu es sur la remontée",
-    };
-  }
-  if (match.kind === "link") {
-    return { title: "Liaison", sub: "Entre deux pistes" };
-  }
-  const color = diffLabel(match.difficulty);
-  return {
-    title: `Piste ${color.toLowerCase()} · ${match.name}`,
-    sub: match.near ? "Proche de la piste" : "Tu es sur la piste",
-  };
-}
-
-function GroupBridge({
-  room,
-  name,
-  selfId,
-  role,
-  adminId,
-  palette,
-  hidden,
-  publishRef,
-  kickId,
-  onKickHandled,
-  onBuddies,
-  onAdmin,
-  onKicked,
-  onHide,
-  onPalette,
-}: {
-  room: string;
-  name: string;
-  selfId: string;
-  role: Role | null;
-  adminId: string | null;
-  palette: Record<string, number>;
-  hidden: string[];
-  publishRef: MutableRefObject<Presence | null>;
-  kickId: string | null;
-  onKickHandled: () => void;
-  onBuddies: (buddies: Buddy[]) => void;
-  onAdmin: (id: string) => void;
-  onKicked: () => void;
-  onHide: (id: string) => void;
-  onPalette: (palette: Record<string, number>) => void;
-}) {
-  const p2p = useP2PRoom({ room, name, selfId });
-  const positions = useRef(new Map<string, Presence>());
-  const hiddenRef = useRef(hidden);
-  const adminRef = useRef(adminId);
-  const roleRef = useRef(role);
-  const paletteRef = useRef(palette);
-  hiddenRef.current = hidden;
-  adminRef.current = adminId;
-  roleRef.current = role;
-  paletteRef.current = palette;
-
-  const publish = useCallback(() => {
-    const skip = new Set(hiddenRef.current);
-    const peers = p2p.peers
-      .filter((peer) => !skip.has(peer.id))
-      .map((peer) => ({
-        id: peer.id,
-        name: peer.name || "Skieur",
-        colorIndex: paletteRef.current[peer.id] ?? skierIndex(peer.id),
-        connection: peer.connectionState,
-        fix: positions.current.get(peer.id) ?? null,
-      }));
-    onBuddies(peers);
-  }, [onBuddies, p2p.peers]);
-
-  useEffect(() => {
-    return p2p.onMessage((from, data, channel) => {
-      if (!data || typeof data !== "object") return;
-      const msg = data as Presence & { op?: string; targetId?: string };
-      if (msg.op === "kick") {
-        const boss = adminRef.current;
-        if (boss && from !== boss) return;
-        if (!boss) onAdmin(from);
-        if (!msg.targetId) return;
-        if (msg.targetId === selfId) onKicked();
-        else onHide(msg.targetId);
-        positions.current.delete(msg.targetId);
-        publish();
-        return;
-      }
-      if (channel !== "state") return;
-      if (msg.role === "admin" && msg.adminId) onAdmin(msg.adminId);
-      if (msg.palette && (from === msg.adminId || from === adminRef.current)) onPalette(msg.palette);
-      if (msg.heartbeat) return;
-      if (typeof msg.lon !== "number" || typeof msg.lat !== "number") return;
-      positions.current.set(from, msg);
-      publish();
-    });
-  }, [onAdmin, onHide, onKicked, onPalette, p2p.onMessage, publish, selfId]);
-
-  useEffect(() => {
-    const known = new Set(p2p.peers.map((peer) => peer.id));
-    for (const id of positions.current.keys()) {
-      if (!known.has(id)) positions.current.delete(id);
-    }
-    publish();
-  }, [p2p.peers, publish]);
-
-  useEffect(() => {
-    if (!kickId || roleRef.current !== "admin") return;
-    p2p.send({ op: "kick", v: 2, targetId: kickId });
-    onKickHandled();
-  }, [kickId, onKickHandled, p2p.send]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      let changed = false;
-      for (const [id, fix] of positions.current) {
-        if (now - fix.ts > 15000) {
-          positions.current.delete(id);
-          changed = true;
-        }
-      }
-      const spot = publishRef.current;
-      const stamp = {
-        role: roleRef.current ?? "member",
-        adminId: adminRef.current,
-        palette: roleRef.current === "admin" ? paletteRef.current : undefined,
-      };
-      if (spot && now - spot.ts < 8000) {
-        p2p.broadcast({ ...spot, ...stamp });
-      } else if (roleRef.current === "admin") {
-        p2p.broadcast({
-          lon: 0,
-          lat: 0,
-          speed: 0,
-          heading: null,
-          accuracy: 0,
-          segName: null,
-          segKind: null,
-          ts: now,
-          heartbeat: true,
-          ...stamp,
-        });
-      }
-      if (changed) publish();
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [p2p.broadcast, publish, publishRef]);
-
-  return null;
+  URL.revokeObjectURL(url);
 }
 
 export function SkiApp() {
-  const [mode, setMode] = useState<Mode>("idle");
-  const [gps, setGps] = useState<"idle" | "searching" | "live" | "denied" | "unavailable">("idle");
-  const [fix, setFix] = useState<LiveFix | null>(null);
-  const [match, setMatch] = useState<Match | null>(null);
-  const [session, setSession] = useState<SessionState>(EMPTY_SESSION);
+  // Navigation & Search state
   const [sheet, setSheet] = useState<Sheet>(null);
-  const [follow, setFollow] = useState(false);
-  const [target, setTarget] = useState<Target | null>(null);
-  const [route, setRoute] = useState<RoutePlan | null>(null);
-  const [highlightIds, setHighlightIds] = useState<string[]>([]);
-  const [name, setName] = useState("Skieur");
-  const [selfId, setSelfId] = useState<string | null>(null);
-  const [room, setRoom] = useState<string | null>(null);
-  const [role, setRole] = useState<Role | null>(null);
-  const [adminId, setAdminId] = useState<string | null>(null);
-  const [palette, setPalette] = useState<Record<string, number>>({});
-  const [hidden, setHidden] = useState<string[]>([]);
-  const [kickId, setKickId] = useState<string | null>(null);
-  const [groupNote, setGroupNote] = useState<string | null>(null);
-  const [codeDraft, setCodeDraft] = useState("");
-  const [buddies, setBuddies] = useState<Buddy[]>([]);
-  const [showAlt, setShowAlt] = useState(false);
-  const [query, setQuery] = useState("");
-  const [domainTab, setDomainTab] = useState<"piste" | "lift" | "poi">("piste");
-  const [installed, setInstalled] = useState(false);
-  const [iosHelp, setIosHelp] = useState(false);
-  const promptRef = useRef<BeforeInstallPromptEvent | null>(null);
-  const publishRef = useRef<Presence | null>(null);
-  const prevFix = useRef<LiveFix | null>(null);
-  const prevMatch = useRef<string | null>(null);
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
-  const roleRef = useRef(role);
-  roleRef.current = role;
-  const adminRef = useRef(adminId);
-  adminRef.current = adminId;
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [domainFilter, setDomainFilter] = useState<DomainFilter>("all");
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const focusSeq = useRef(0);
 
+  // GPS & Map Follow state
+  const [gpsEnabled, setGpsEnabled] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<GpsStatus>("off");
+  const [follow, setFollow] = useState(false);
+  const [meFix, setMeFix] = useState<LiveFix | null>(null);
+  const [match, setMatch] = useState<Match | null>(null);
+  const prevFixRef = useRef<LiveFix | null>(null);
+  const prevMatchRef = useRef<Match | null>(null);
+  const latestSessionFixRef = useRef<SessionFixInput | null>(null);
+
+  // Screen Wake Lock
+  const [wakeLockWanted, setWakeLockWanted] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const wakeLockSupported =
+    typeof navigator !== "undefined" && "wakeLock" in navigator;
+
+  // Outing recorder
+  const [outing, setOuting] = useState<OutingState>(() =>
+    typeof window !== "undefined" ? loadOuting() : EMPTY_OUTING,
+  );
+  const outingRef = useRef(outing);
+  outingRef.current = outing;
+
+  // Route calculator (A -> B)
+  const [routeTarget, setRouteTarget] = useState<{ lon: number; lat: number; label: string } | null>(
+    null,
+  );
+  const [routePlan, setRoutePlan] = useState<RoutePlan | null>(null);
+  const [useAltRoute, setUseAltRoute] = useState(false);
+
+  // Incoming Ping Toast
+  const [pingToast, setPingToast] = useState<SessionPing | null>(null);
+
+  // Invite ?join=CODE support
+  const [initialJoinCode, setInitialJoinCode] = useState("");
+  const [savedName, setSavedName] = useState(() =>
+    typeof window !== "undefined" ? loadSavedName() : "",
+  );
+
+  // Server-backed Friend Session
+  const session = useSkiSession({
+    gpsActive: gpsEnabled,
+    latestFixRef: latestSessionFixRef,
+    onNewPing: (ping) => {
+      setPingToast(ping);
+      window.setTimeout(() => {
+        setPingToast((cur) => (cur?.id === ping.id ? null : cur));
+      }, 9000);
+    },
+  });
+
+  // Persist outing state
   useEffect(() => {
-    const id = loadSelfId();
-    setSelfId(id);
-    const saved = loadStore();
-    if (saved?.name) setName(saved.name);
-    if (saved?.session) setSession({ ...EMPTY_SESSION, ...saved.session, visits: saved.session.visits ?? [], open: saved.session.open ?? null });
-    if (saved?.palette) setPalette(saved.palette);
-    const savedRoom = saved?.room ?? null;
-    if (savedRoom && !bannedRooms().includes(savedRoom)) {
-      setRoom(savedRoom);
-      const savedRole = saved?.role ?? null;
-      const savedAdmin = saved?.adminId ?? null;
-      if (savedRole === "admin" && savedAdmin === id) {
-        setRole("admin");
-        setAdminId(id);
-      } else if (savedRole === "member") {
-        setRole("member");
-        setAdminId(savedAdmin);
-      }
+    try {
+      localStorage.setItem(OUTING_STORAGE_KEY, JSON.stringify(outing));
+    } catch {
+      // ignore storage errors
     }
-    if (saved?.session?.active) setMode("gps");
-    const standalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      (navigator as Navigator & { standalone?: boolean }).standalone === true;
-    setInstalled(standalone);
-    const onPrompt = (event: Event) => {
-      event.preventDefault();
-      promptRef.current = event as BeforeInstallPromptEvent;
-    };
-    window.addEventListener("beforeinstallprompt", onPrompt);
-    if ("serviceWorker" in navigator) {
+  }, [outing]);
+
+  // Check ?join=CODE on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const join = normalizeCode(params.get("join") ?? "");
+    if (join.length === 4 && session.creds?.code !== join) {
+      setInitialJoinCode(join);
+      setSheet({ kind: "friends" });
+    }
+  }, [session.creds?.code]);
+
+  // Register Service Worker for PWA shell caching
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
-    return () => window.removeEventListener("beforeinstallprompt", onPrompt);
   }, []);
 
+  // Resilient GPS watcher (never dies permanently on temporary mountain timeouts)
   useEffect(() => {
-    const payload = { name, room, role, adminId, session, palette };
-    const timer = window.setTimeout(() => localStorage.setItem(STORAGE_KEY, JSON.stringify(payload)), 400);
-    return () => window.clearTimeout(timer);
-  }, [name, room, role, adminId, session, palette]);
+    if (!gpsEnabled) {
+      setGpsStatus("off");
+      return;
+    }
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setGpsStatus("unavailable");
+      return;
+    }
 
-  const applySample = useCallback((sample: LiveFix) => {
-    const hintMatch = matchHere(sample.lon, sample.lat, {
-      speedMps: sample.speed,
-      climbMps: 0,
-      prevSegId: prevMatch.current,
-    });
-    const forced = sample.segId ? segmentById(sample.segId) : null;
-    const nextMatch: Match | null =
-      hintMatch ??
-      (forced
-        ? {
-            segId: forced.id,
-            name: forced.name,
-            kind: forced.kind,
-            difficulty: forced.difficulty,
-            aerialway: forced.aerialway,
-            distanceM: 0,
-            near: false,
+    let watchId: number | null = null;
+    let retryTimer: number | null = null;
+    let cancelled = false;
+
+    const startWatch = () => {
+      if (cancelled) return;
+      setGpsStatus((prev) => (prev === "live" ? "live" : "searching"));
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (cancelled) return;
+          const now = Date.now();
+          const lon = pos.coords.longitude;
+          const lat = pos.coords.latitude;
+          const ele = pos.coords.altitude ?? null;
+          const prev = prevFixRef.current;
+
+          let speed = pos.coords.speed != null && pos.coords.speed >= 0 ? pos.coords.speed : 0;
+          let climbMps = 0;
+          let distM = 0;
+          let dtMs = 0;
+
+          if (prev) {
+            dtMs = Math.max(200, now - prev.ts);
+            distM = haversine(prev.lon, prev.lat, lon, lat);
+            if (speed === 0 && dtMs > 500 && distM > 2 && distM < 200) {
+              speed = distM / (dtMs / 1000);
+            }
+            if (ele != null && prev.ele != null && dtMs > 1000) {
+              climbMps = (ele - prev.ele) / (dtMs / 1000);
+            }
           }
-        : null);
-    prevMatch.current = nextMatch?.segId ?? null;
-    setMatch(nextMatch);
-    setFix(sample);
-    const prev = prevFix.current;
-    prevFix.current = sample;
-    if (modeRef.current === "gps") {
-      publishRef.current = {
-        lon: sample.lon,
-        lat: sample.lat,
-        speed: sample.speed,
-        heading: sample.heading ?? null,
-        accuracy: sample.accuracy ?? 20,
-        segName: nextMatch?.name ?? null,
-        segKind: nextMatch?.kind ?? null,
-        ts: sample.ts,
-        role: roleRef.current ?? undefined,
-        adminId: adminRef.current,
-      };
+
+          const matched = matchHere(lon, lat, {
+            speedMps: speed,
+            climbMps,
+            prevSegId: prevMatchRef.current?.segId ?? null,
+          });
+
+          const fix: LiveFix = {
+            lon,
+            lat,
+            accuracy: pos.coords.accuracy,
+            heading: pos.coords.heading,
+            speed,
+            ele,
+            ts: now,
+            segId: matched?.segId,
+          };
+
+          prevFixRef.current = fix;
+          prevMatchRef.current = matched;
+          latestSessionFixRef.current = {
+            lon,
+            lat,
+            speed,
+            heading: pos.coords.heading,
+            accuracy: pos.coords.accuracy,
+            segName: matched?.name ?? null,
+            segKind: matched?.kind ?? null,
+          };
+
+          setMeFix(fix);
+          setMatch(matched);
+          setGpsStatus("live");
+
+          if (outingRef.current.active && prev) {
+            setOuting((cur) =>
+              recordOutingSample(cur, { dtMs, distM, speedMps: speed, match: matched, now }),
+            );
+          }
+        },
+        (err) => {
+          if (cancelled) return;
+          if (err.code === 1) {
+            // Permission denied — cannot auto-retry
+            setGpsStatus("denied");
+            setGpsEnabled(false);
+            setFollow(false);
+            return;
+          }
+          // Temporary timeout or signal loss — keep trying automatically!
+          setGpsStatus("retrying");
+          if (watchId != null) {
+            navigator.geolocation.clearWatch(watchId);
+            watchId = null;
+          }
+          retryTimer = window.setTimeout(startWatch, 3500);
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+      );
+    };
+
+    startWatch();
+
+    return () => {
+      cancelled = true;
+      if (watchId != null) navigator.geolocation.clearWatch(watchId);
+      if (retryTimer != null) window.clearTimeout(retryTimer);
+    };
+  }, [gpsEnabled]);
+
+  // Screen Wake Lock management
+  useEffect(() => {
+    if (!wakeLockWanted || !wakeLockSupported) {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      setWakeLockActive(false);
+      return;
     }
-    if (!sessionRef.current.active) return;
-    if (!prev) return;
-    const dt = (sample.ts - prev.ts) / 1000;
-    if (dt <= 0 || dt > 20) return;
-    const movedRaw = haversine(prev.lon, prev.lat, sample.lon, sample.lat);
-    const implied = movedRaw / dt;
-    const moved = movedRaw >= 3 && implied <= 36 && !(sample.accuracy != null && sample.accuracy > 40) ? movedRaw : 0;
-    const spd = sample.speed > 0.3 ? sample.speed : implied;
-    setSession((current) => recordSample(current, { dt, moved, match: nextMatch, ts: sample.ts, spd }));
+
+    let cancelled = false;
+    const requestLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        };
+        const sentinel = await nav.wakeLock?.request("screen");
+        if (!cancelled && sentinel) {
+          wakeLockRef.current = sentinel;
+          setWakeLockActive(true);
+        }
+      } catch {
+        if (!cancelled) setWakeLockActive(false);
+      }
+    };
+
+    void requestLock();
+    const onVis = () => {
+      if (document.visibilityState === "visible") void requestLock();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      setWakeLockActive(false);
+    };
+  }, [wakeLockWanted, wakeLockSupported]);
+
+  // Recalculate route when target or position changes
+  useEffect(() => {
+    if (!routeTarget) {
+      setRoutePlan(null);
+      return;
+    }
+    const fromLon = meFix?.lon ?? resort.pois[0]?.lon ?? 7.14976;
+    const fromLat = meFix?.lat ?? resort.pois[0]?.lat ?? 44.18946;
+    const plan = planRoute(fromLon, fromLat, routeTarget.lon, routeTarget.lat);
+    setRoutePlan(plan);
+    setUseAltRoute(false);
+  }, [routeTarget, meFix?.lon, meFix?.lat]);
+
+  const triggerFocus = useCallback((req: Omit<FocusRequest, "id">) => {
+    focusSeq.current += 1;
+    setFollow(false);
+    setFocusRequest({ ...req, id: focusSeq.current });
   }, []);
 
-  useEffect(() => {
-    if (mode !== "gps") return;
-    if (!navigator.geolocation) {
-      setGps("unavailable");
-      setMode("idle");
+  const selectCatalogItem = useCallback(
+    (item: CatalogItem) => {
+      setSearchFocused(false);
+      setSheet({ kind: "detail", item });
+      triggerFocus({
+        bounds: boundsOfCatalogItem(item),
+        bottomPad: 280,
+      });
+    },
+    [triggerFocus],
+  );
+
+  const handleRouteToItem = useCallback(
+    (item: CatalogItem) => {
+      const arrival = item.kind === "lift" ? arrivalOf(item) : { lon: item.lon, lat: item.lat };
+      setRouteTarget({ lon: arrival.lon, lat: arrival.lat, label: item.name });
+      setSheet(null);
+      triggerFocus({
+        bounds: boundsOfCatalogItem(item),
+        bottomPad: 150,
+      });
+    },
+    [triggerFocus],
+  );
+
+  const handleMapTap = useCallback(
+    (hit: TapHit) => {
+      setSearchFocused(false);
+      if (hit.type === "segment") {
+        const seg = segmentById(hit.segId);
+        if (!seg) return;
+        const found = catalog.find((c) => c.segIds.includes(seg.id));
+        if (found) selectCatalogItem(found);
+      } else if (hit.type === "poi") {
+        const found = pois.find((c) => c.id === hit.poiId);
+        if (found) selectCatalogItem(found);
+      } else if (hit.type === "peer") {
+        const m = session.members.find((x) => x.id === hit.peerId);
+        if (m && m.lon != null && m.lat != null) {
+          triggerFocus({ point: { lon: m.lon, lat: m.lat, minZoom: 2.8 }, bottomPad: 120 });
+          setSheet({ kind: "friends" });
+        }
+      } else if (hit.type === "ping") {
+        const p = session.pings.find((x) => x.id === hit.pingId);
+        if (p) {
+          setPingToast(p);
+          if (p.lon != null && p.lat != null) {
+            triggerFocus({ point: { lon: p.lon, lat: p.lat, minZoom: 3.0 }, bottomPad: 120 });
+          }
+        }
+      }
+    },
+    [selectCatalogItem, session.members, session.pings, triggerFocus],
+  );
+
+  const handleFollowToggle = useCallback(() => {
+    if (!gpsEnabled) {
+      setGpsEnabled(true);
+      setFollow(true);
       return;
     }
-    setGps("searching");
-    const id = navigator.geolocation.watchPosition(
-      (pos) => {
-        setGps("live");
-        setFollow(true);
-        const speed = pos.coords.speed != null && pos.coords.speed >= 0 ? pos.coords.speed : 0;
-        applySample({
-          lon: pos.coords.longitude,
-          lat: pos.coords.latitude,
-          accuracy: pos.coords.accuracy,
-          heading: pos.coords.heading,
-          ts: pos.timestamp || Date.now(),
-          speed,
-          ele: pos.coords.altitude,
-        });
-      },
-      (err) => {
-        setGps(err.code === 1 ? "denied" : "unavailable");
-        setMode("idle");
-      },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
+    setFollow((f) => {
+      const next = !f;
+      if (next && meFix) {
+        focusSeq.current += 1;
+        setFocusRequest({ id: focusSeq.current, point: { lon: meFix.lon, lat: meFix.lat, minZoom: 2.4 } });
+      }
+      return next;
+    });
+  }, [gpsEnabled, meFix]);
+
+  const handleUserInteract = useCallback(() => {
+    setFollow(false);
+  }, []);
+
+  // Search results
+  const quickSearchResults = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    return searchCatalogItems(searchQuery, "all").slice(0, 8);
+  }, [searchQuery]);
+
+  const domainResults = useMemo(
+    () => searchCatalogItems(searchQuery, domainFilter),
+    [searchQuery, domainFilter],
+  );
+
+  // Friends dots on map (all peers with a known position — NEVER deleted after 15s!)
+  const nowMs = Date.now();
+  const buddyDots: BuddyDot[] = useMemo(() => {
+    return session.members
+      .filter((m) => m.id !== session.creds?.memberId && m.lon != null && m.lat != null)
+      .map((m) => {
+        const rel = formatRelativeTime(m.lastFixAt, nowMs);
+        return {
+          id: m.id,
+          name: m.name,
+          colorIndex: m.colorIndex,
+          lon: m.lon!,
+          lat: m.lat!,
+          stale: rel.stale || !m.gpsActive,
+          agoLabel: rel.stale ? rel.text : undefined,
+        };
+      });
+  }, [session.members, session.creds?.memberId, nowMs]);
+
+  // Active pings from last 30 minutes for map display
+  const activeMapPings = useMemo(() => {
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    return session.pings.filter(
+      (p) => p.lon != null && p.lat != null && new Date(p.createdAt).getTime() >= cutoff,
     );
-    return () => navigator.geolocation.clearWatch(id);
-  }, [mode, applySample]);
+  }, [session.pings]);
 
-  useEffect(() => {
-    if (!target || !fix) {
-      setRoute(null);
-      return;
-    }
-    let lon = target.lon;
-    let lat = target.lat;
-    if (target.peerId) {
-      const buddy = buddies.find((item) => item.id === target.peerId);
-      if (buddy?.fix) {
-        lon = buddy.fix.lon;
-        lat = buddy.fix.lat;
-      }
-    }
-    setRoute(planRoute(fix.lon, fix.lat, lon, lat));
-  }, [target, fix, buddies]);
+  const activeLeg = useMemo(() => {
+    if (!routePlan || !routePlan.ok) return null;
+    return useAltRoute && routePlan.alt ? routePlan.alt : routePlan;
+  }, [routePlan, useAltRoute]);
 
-  const copy = statusCopy(mode, match, gps);
-  const avg = session.glideN > 0 ? session.glideSum / session.glideN : 0;
-  const dots: BuddyDot[] = buddies
-    .filter((buddy) => buddy.fix)
-    .map((buddy) => ({
-      id: buddy.id,
-      name: buddy.name,
-      colorIndex: buddy.colorIndex,
-      lon: buddy.fix!.lon,
-      lat: buddy.fix!.lat,
-    }));
+  const selectedSegIds = sheet?.kind === "detail" ? sheet.item.segIds : [];
+  const selectedPoiId =
+    sheet?.kind === "detail" && sheet.item.kind === "poi" ? sheet.item.id : null;
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const source = domainTab === "poi" ? pois : catalog.filter((item) => item.kind === domainTab);
-    return source.filter((item) => !q || item.name.toLowerCase().includes(q));
-  }, [domainTab, query]);
+  const meColor =
+    session.creds != null
+      ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})`
+      : "#0e7c9b";
 
-  const onTap = (hit: TapHit) => {
-    if (hit.type === "peer") {
-      const buddy = buddies.find((item) => item.id === hit.peerId);
-      if (!buddy?.fix) return;
-      setTarget({ lon: buddy.fix.lon, lat: buddy.fix.lat, label: buddy.name, peerId: buddy.id });
-      setSheet({ kind: "route" });
-      setFollow(false);
-      return;
+  const handleCreateSession = async (name: string) => {
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, name);
+      setSavedName(name);
+    } catch {
+      // ignore
     }
-    if (hit.type === "poi") {
-      const item = pois.find((poi) => poi.id === hit.poiId);
-      if (item) setSheet({ kind: "detail", item });
-      return;
-    }
-    const item = catalog.find((entry) => entry.segIds.includes(hit.segId));
-    const seg = segmentById(hit.segId);
-    if (item) {
-      setHighlightIds(item.segIds);
-      setSheet({ kind: "detail", item, point: { lon: hit.lon, lat: hit.lat } });
-      return;
-    }
-    if (!seg) return;
-    setHighlightIds([seg.id]);
-    setSheet({
-      kind: "detail",
-      item: {
-        id: seg.id,
-        name: seg.name,
-        kind: seg.kind === "link" ? "piste" : seg.kind,
-        difficulty: seg.difficulty,
-        aerialway: seg.aerialway,
-        poiKind: null,
-        lengthM: seg.lengthM,
-        base: seg.base,
-        top: seg.top,
-        lon: hit.lon,
-        lat: hit.lat,
-        segIds: [seg.id],
-      },
-      point: { lon: hit.lon, lat: hit.lat },
-    });
+    const created = await session.create(name);
+    if (created && !gpsEnabled) setGpsEnabled(true);
+    return created;
   };
 
-  const goTo = (lon: number, lat: number, label: string, peerId?: string) => {
-    setTarget({ lon, lat, label, peerId });
-    setShowAlt(false);
-    setSheet({ kind: "route" });
-    setFollow(true);
-  };
-
-  const install = async () => {
-    const prompt = promptRef.current;
-    if (prompt) {
-      await prompt.prompt();
-      promptRef.current = null;
-      return;
+  const handleJoinSession = async (code: string, name: string) => {
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, name);
+      setSavedName(name);
+    } catch {
+      // ignore
     }
-    const ua = navigator.userAgent;
-    const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    setIosHelp(ios);
-    setSheet({ kind: "install" });
+    const joined = await session.join(code, name);
+    if (joined && !gpsEnabled) setGpsEnabled(true);
+    return joined;
   };
 
-  useEffect(() => {
-    if (role !== "admin" || !selfId) return;
-    setPalette((prev) => {
-      const ids = [selfId, ...buddies.map((buddy) => buddy.id)];
-      const next = { ...prev };
-      const used = new Set<number>();
-      let changed = false;
-      for (const id of ids) {
-        if (next[id] != null) used.add(next[id]);
-      }
-      let n = 0;
-      for (const id of ids) {
-        if (next[id] != null) continue;
-        while (used.has(n)) n += 1;
-        next[id] = n % 8;
-        used.add(next[id]);
-        n += 1;
-        changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [role, selfId, buddies]);
-
-  const startSession = () => {
-    setSession({ ...EMPTY_SESSION, active: true, startedAt: Date.now() });
-    setMode("gps");
-    setFollow(true);
+  const locateMember = (m: SessionMember) => {
+    if (m.lon == null || m.lat == null) return;
+    setSheet(null);
+    triggerFocus({ point: { lon: m.lon, lat: m.lat, minZoom: 2.8 }, bottomPad: 80 });
   };
 
-  const stopSession = () => {
-    const done = finishSession(sessionRef.current);
-    setSession(done);
-    downloadRecap(done);
-    setSheet({ kind: "session" });
+  const locatePing = (p: SessionPing) => {
+    if (p.lon == null || p.lat == null) return;
+    setSheet(null);
+    triggerFocus({ point: { lon: p.lon, lat: p.lat, minZoom: 3.0 }, bottomPad: 80 });
   };
-
-  const leaveGroup = (banned = false) => {
-    if (banned && room) banRoom(room);
-    setRoom(null);
-    setRole(null);
-    setAdminId(null);
-    setHidden([]);
-    setKickId(null);
-    setBuddies([]);
-    publishRef.current = null;
-    if (banned) {
-      setGroupNote("L'administrateur t'a retiré du groupe.");
-      setSheet({ kind: "group" });
-    }
-  };
-
-  const createGroup = () => {
-    if (!selfId) return;
-    const codeNext = makeGroupCode();
-    setGroupNote(null);
-    setHidden([]);
-    setPalette({ [selfId]: 0 });
-    setRole("admin");
-    setAdminId(selfId);
-    setRoom(roomFromCode(codeNext));
-    if (!name.trim()) setName("Skieur");
-  };
-
-  const joinGroup = () => {
-    const next = roomFromCode(codeDraft);
-    if (bannedRooms().includes(next)) {
-      setGroupNote("Tu as été retiré de ce groupe. Tu peux en créer un autre.");
-      return;
-    }
-    setGroupNote(null);
-    setHidden([]);
-    setRole("member");
-    setAdminId(null);
-    setPalette({});
-    setRoom(next);
-    if (!name.trim()) setName("Skieur");
-  };
-
-  const code = room?.startsWith("g-") ? room.slice(2) : "";
-  const myColor = selfId ? (palette[selfId] ?? skierIndex(selfId)) : 0;
-  const runs = session.open ? [...session.visits, session.open] : session.visits;
-  const skiMs = session.startedAt ? (session.endedAt ?? Date.now()) - session.startedAt : 0;
 
   return (
-    <main className="relative flex h-dvh flex-col bg-night text-snow">
-      <header className="flex items-center gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2">
-        <div className="min-w-0 flex-1">
-          <p className="font-display text-3xl leading-none tracking-wide">ISOLA PISTE</p>
-          <p className="truncate text-xs text-muted">Isola 2000 · plan en temps réel</p>
-        </div>
-        {!installed && (
-          <button type="button" className="flex min-h-11 shrink-0 items-center gap-1 rounded-full bg-night-2 px-3 text-sm font-semibold text-snow" onClick={() => void install()} aria-label="Installer l'application">
-            <Download className="size-4" />
-            Installer
-          </button>
-        )}
-        <button type="button" className="flex min-h-11 shrink-0 items-center gap-1 rounded-full bg-sun px-3 text-sm font-semibold text-ink" onClick={() => setSheet({ kind: "group" })}>
-          <Users className="size-4" />
-          {buddies.length > 0 ? buddies.length + 1 : "Groupe"}
-        </button>
-      </header>
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#eaf2f7] text-slate-900">
+      {/* Full-bleed Interactive Alpine Ski Map */}
+      <PisteMap
+        meFix={meFix}
+        meColor={meColor}
+        follow={follow}
+        onFollowToggle={handleFollowToggle}
+        onUserInteract={handleUserInteract}
+        buddies={buddyDots}
+        pings={activeMapPings}
+        routeLine={activeLeg?.line ?? null}
+        selectedSegIds={selectedSegIds}
+        selectedPoiId={selectedPoiId}
+        focusRequest={focusRequest}
+        gpsActive={gpsEnabled}
+        onTap={handleMapTap}
+      />
 
-      <div className="relative min-h-0 flex-1">
-        <PisteMap
-          fix={fix}
-          follow={follow}
-          onUserMove={() => setFollow(false)}
-          match={match}
-          highlightIds={highlightIds}
-          routeLine={route && route.ok ? (showAlt && route.alt ? route.alt.line : route.line) : null}
-          buddies={dots}
-          onTap={onTap}
-          meColor={room && selfId ? `var(${SKIER_VAR[myColor]})` : undefined}
-        />
+      {/* Top Floating Bar: Search + Live GPS Telemetry */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto flex max-w-lg flex-col gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        {/* Search Input Pill */}
+        <div className="pointer-events-auto relative">
+          <div className="flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-lg backdrop-blur-md">
+            <Search className="size-4 shrink-0 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchFocused(true);
+              }}
+              placeholder="Rechercher piste, remontée, resto…"
+              className="min-w-0 flex-1 bg-transparent text-sm font-medium text-slate-900 placeholder:text-slate-400 outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchFocused(false);
+                }}
+                aria-label="Effacer la recherche"
+                className="flex size-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+            <span className="hidden rounded-lg bg-[#0f1d2a] px-2 py-0.5 font-display text-xs font-bold tracking-wider text-white sm:inline-block">
+              ISOLA 2000
+            </span>
+          </div>
+
+          {/* Instant Search Dropdown */}
+          {searchFocused && quickSearchResults.length > 0 && (
+            <div className="mt-1.5 max-h-[46dvh] overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/98 p-1.5 shadow-xl backdrop-blur-md">
+              {quickSearchResults.map((item) => {
+                const spec = item.kind === "lift" ? liftSpecFor(item.segIds) : null;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectCatalogItem(item)}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-left transition hover:bg-slate-50 active:bg-slate-100"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {item.kind === "piste" && (
+                        <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
+                      )}
+                      {item.kind === "lift" && (
+                        <span className="shrink-0 rounded-md bg-[#0f1d2a] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {spec?.shortCode ?? "RM"}
+                        </span>
+                      )}
+                      {item.kind === "poi" && (
+                        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-orange-100 text-orange-700">
+                          {isFoodPoi(item) ? (
+                            <Utensils className="size-3" />
+                          ) : (
+                            <Mountain className="size-3" />
+                          )}
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-slate-900">
+                          {item.name}
+                        </div>
+                        <div className="truncate text-[11px] text-slate-500">
+                          {item.kind === "lift"
+                            ? [spec?.typeLabel ?? liftLabel(item.aerialway), spec?.seatsLabel]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : item.kind === "piste"
+                              ? `Piste ${diffLabel(item.difficulty).toLowerCase()} · ${formatKm(item.lengthM)}`
+                              : `${poiLabel(item.poiKind)} · ${Math.round(item.top)} m`}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-[11px] font-semibold text-[#0e7c9b]">Zoomer</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Live Telemetry & GPS Status Pill */}
+        <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/92 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className={`size-2 shrink-0 rounded-full ${
+                gpsStatus === "live"
+                  ? "bg-emerald-500"
+                  : gpsStatus === "searching" || gpsStatus === "retrying"
+                    ? "animate-pulse bg-amber-500"
+                    : gpsStatus === "denied"
+                      ? "bg-red-500"
+                      : "bg-slate-300"
+              }`}
+            />
+            <span className="truncate font-semibold text-slate-800">
+              {gpsStatus === "live" && match
+                ? `${match.kind === "lift" ? "Remontée" : "Piste"} ${match.name}`
+                : gpsStatus === "live"
+                  ? "GPS actif · Isola 2000"
+                  : gpsStatus === "searching"
+                    ? "Recherche du signal GPS…"
+                    : gpsStatus === "retrying"
+                      ? "Signal faible · reconnexion GPS…"
+                      : gpsStatus === "denied"
+                        ? "Localisation refusée dans le navigateur"
+                        : "GPS en veille"}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            {gpsStatus === "live" && meFix && (
+              <>
+                <span className="font-display text-sm font-bold text-slate-950">
+                  {formatKmh(meFix.speed)} <span className="text-[10px] font-medium text-slate-500">km/h</span>
+                </span>
+                {meFix.ele != null && (
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    {Math.round(meFix.ele)} m
+                  </span>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (gpsEnabled) {
+                  setGpsEnabled(false);
+                  setFollow(false);
+                } else {
+                  setGpsEnabled(true);
+                  setFollow(true);
+                }
+              }}
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
+                gpsEnabled
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                  : "bg-[#0f1d2a] text-white"
+              }`}
+            >
+              {gpsEnabled ? "GPS ON" : "Activer GPS"}
+            </button>
+          </div>
+        </div>
+
+        {/* Incoming Ping Toast */}
+        {pingToast && (
+          <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0e7c9b]/30 bg-[#0f1d2a] px-3.5 py-2.5 text-white shadow-xl">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold">
+                {QUICK_PINGS.find((q) => q.kind === pingToast.kind)?.emoji ?? "📍"}{" "}
+                {pingToast.memberName} · {pingToast.label}
+              </p>
+              {pingToast.segName && (
+                <p className="truncate text-[11px] text-slate-300">Près de {pingToast.segName}</p>
+              )}
+            </div>
+            {pingToast.lon != null && pingToast.lat != null && (
+              <button
+                type="button"
+                onClick={() => {
+                  locatePing(pingToast);
+                  setPingToast(null);
+                }}
+                className="shrink-0 rounded-xl bg-[#0e7c9b] px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                Voir
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPingToast(null)}
+              aria-label="Fermer l'alerte"
+              className="text-slate-400"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Active Route Card */}
+        {routeTarget && routePlan && (
+          <div className="pointer-events-auto rounded-2xl border border-slate-200 bg-white/96 p-3 shadow-lg backdrop-blur-md">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#0e7c9b]">
+                  <Navigation className="size-3.5" />
+                  <span>Itinéraire vers {routeTarget.label}</span>
+                </div>
+                {routePlan.ok && activeLeg ? (
+                  <p className="mt-0.5 text-xs font-semibold text-slate-700">
+                    {formatDuration(activeLeg.seconds)} · {formatKm(activeLeg.distanceM)} ·{" "}
+                    {activeLeg.steps.filter((s) => s.kind !== "link").length} étapes
+                  </p>
+                ) : (
+                  <p className="mt-0.5 text-xs text-amber-700">
+                    {!routePlan.ok ? routePlan.reason : ""}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setRouteTarget(null)}
+                aria-label="Fermer l'itinéraire"
+                className="flex size-7 items-center justify-center rounded-full bg-slate-100 text-slate-600"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            {routePlan.ok && activeLeg && activeLeg.steps.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1">
+                {activeLeg.steps
+                  .filter((s) => s.kind !== "link")
+                  .slice(0, 6)
+                  .map((step, i) => (
+                    <span
+                      key={`${step.segId}-${i}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800"
+                    >
+                      {step.kind === "piste" ? (
+                        <span className={`size-2 rounded-full ${diffBarClass(step.difficulty)}`} />
+                      ) : (
+                        <span className="text-[10px] font-bold text-slate-500">🚡</span>
+                      )}
+                      {step.name}
+                    </span>
+                  ))}
+                {routePlan.alt && (
+                  <button
+                    type="button"
+                    onClick={() => setUseAltRoute((v) => !v)}
+                    className="ml-auto rounded-full border border-[#0e7c9b]/30 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#0e7c9b]"
+                  >
+                    {useAltRoute ? "Trajet principal" : "Variante"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      <section className="px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs tracking-widest text-muted uppercase">
-              {session.active ? "Session" : gps === "live" ? "Live" : "Position"}
-              {room ? ` · groupe ${code}` : ""}
-            </p>
-            <h1 className="text-lg leading-tight font-semibold text-balance">{copy.title}</h1>
-            <p className="text-sm text-muted text-pretty">{copy.sub}</p>
-          </div>
-          <div className="text-right">
-            <p className="font-display text-5xl leading-none tabular-nums">{formatKmh(fix?.speed ?? 0)}</p>
-            <p className="text-xs text-muted">km/h</p>
-          </div>
-        </div>
-        <dl className="mt-3 grid grid-cols-3 gap-2">
-          <Stat label="Moy. piste" value={formatKmh(avg)} unit="km/h" />
-          <Stat label="Vitesse max" value={formatKmh(session.maxMps)} unit="km/h" />
-          <Stat label="Parcouru" value={formatKm(session.distanceM)} />
-        </dl>
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          <button type="button" className="min-h-11 rounded-full bg-glacier px-2 text-sm font-semibold text-snow" onClick={() => { setMode(mode === "gps" ? "idle" : "gps"); if (mode === "gps") setGps("idle"); }}>
-            <LocateFixed className="mr-1 inline size-4" />
-            {mode === "gps" ? "Stop GPS" : "GPS"}
-          </button>
-          <button
-            type="button"
-            className={`min-h-11 rounded-full px-2 text-sm font-semibold ${session.active ? "bg-sun text-ink" : "bg-night-2"}`}
-            aria-label={session.active ? "Arrêter la session" : "Lancer la session"}
-            onClick={() => (session.active ? stopSession() : startSession())}
-          >
-            {session.active ? <Square className="mr-1 inline size-4" /> : <Play className="mr-1 inline size-4" />}
-            {session.active ? "Stop" : "Lancer"}
-          </button>
-          <button type="button" className="min-h-11 rounded-full bg-night-2 px-2 text-sm font-semibold" onClick={() => setSheet({ kind: "domain" })}>
-            Domaine
-          </button>
-        </div>
-        <div className="mt-2 flex gap-2">
-          {route?.ok && (
-            <button type="button" className="min-h-11 flex-1 rounded-full bg-sun px-3 text-sm font-semibold text-ink" onClick={() => setSheet({ kind: "route" })}>
-              Itinéraire · {route.steps.length === 0 ? "déjà là" : formatDuration(route.seconds)}
-            </button>
-          )}
-          {route && !route.ok && (
-            <p className="flex-1 text-sm text-muted">{route.reason}</p>
-          )}
-          <button type="button" className="min-h-11 rounded-full bg-night-2 px-4 text-sm font-semibold" onClick={() => setSheet({ kind: "session" })}>
-            Récap
-          </button>
-          {fix && (
-            <button type="button" className="min-h-11 rounded-full bg-night-2 px-4 text-sm font-semibold" onClick={() => setFollow(true)}>
-              Centrer
-            </button>
-          )}
-        </div>
-      </section>
+      {/* Bottom Sheets Container */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-[66px] z-30 flex justify-center">
+        {sheet?.kind === "detail" && (
+          <DetailSheet
+            item={sheet.item}
+            inSession={Boolean(session.creds)}
+            onClose={() => setSheet(null)}
+            onRouteTo={handleRouteToItem}
+            onSelectItem={selectCatalogItem}
+            onPingHere={async (item) => {
+              const kind: QuickPingKind = isFoodPoi(item) ? "resto" : "meet";
+              const label = isFoodPoi(item)
+                ? `Rendez-vous à ${item.name}`
+                : `Rejoins-moi à ${item.name}`;
+              await session.sendPing({
+                kind,
+                label,
+                lon: item.lon,
+                lat: item.lat,
+                segName: item.name,
+              });
+              setSheet({ kind: "friends" });
+            }}
+          />
+        )}
 
-      {room && selfId && (
-        <GroupBridge
-          key={`${room}|${name}|${selfId}`}
-          room={room}
-          name={name}
-          selfId={selfId}
-          role={role}
-          adminId={role === "admin" ? selfId : adminId}
-          palette={palette}
-          hidden={hidden}
-          publishRef={publishRef}
-          kickId={kickId}
-          onKickHandled={() => setKickId(null)}
-          onBuddies={setBuddies}
-          onAdmin={(id) => {
-            if (roleRef.current === "member") setAdminId(id);
-          }}
-          onKicked={() => leaveGroup(true)}
-          onHide={(id) => setHidden((list) => (list.includes(id) ? list : [...list, id]))}
-          onPalette={(next) => {
-            if (roleRef.current !== "admin") setPalette(next);
-          }}
-        />
-      )}
+        {sheet?.kind === "domain" && (
+          <div className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md">
+            <div className="shrink-0 px-4 pt-3 pb-2">
+              <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950">
+                    Domaine d&apos;Isola 2000
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Appuie sur une piste, remontée ou resto pour zoomer dessus
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSheet(null)}
+                  aria-label="Fermer"
+                  className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-slate-600"
+                >
+                  <X className="size-5" />
+                </button>
+              </div>
 
-      {sheet && (
-        <div className="absolute inset-0 z-30 flex flex-col justify-end">
-          <button type="button" className="absolute inset-0 bg-night/60" aria-label="Fermer" onClick={() => setSheet(null)} />
-          <div role="dialog" aria-modal="true" className="sheet relative max-h-[78dvh] overflow-y-auto rounded-t-3xl bg-snow px-4 pt-3 pb-6 text-ink">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-display text-3xl tracking-wide">
-                {sheet.kind === "install" && "Sur l'écran d'accueil"}
-                {sheet.kind === "group" && "Se retrouver"}
-                {sheet.kind === "domain" && "Le domaine"}
-                {sheet.kind === "detail" && sheet.item.name}
-                {sheet.kind === "route" && (target ? `Vers ${target.label}` : "Itinéraire")}
-                {sheet.kind === "session" && "Session"}
-              </h2>
-              <button type="button" className="flex size-11 items-center justify-center rounded-full bg-paper" onClick={() => setSheet(null)} aria-label="Fermer le panneau">
+              {/* Filter Chips */}
+              <div className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { id: "all", label: "Tout" },
+                    { id: "lift", label: "Remontées (19)" },
+                    { id: "piste", label: "Pistes" },
+                    { id: "food", label: "Restos & Snacks" },
+                  ] as { id: DomainFilter; label: string }[]
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setDomainFilter(f.id)}
+                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      domainFilter === f.id
+                        ? "bg-[#0f1d2a] text-white"
+                        : "bg-slate-100 text-slate-700"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-1.5 overflow-y-auto px-4 pb-5">
+              {domainResults.map((item) => {
+                const spec = item.kind === "lift" ? liftSpecFor(item.segIds) : null;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectCatalogItem(item)}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-left transition hover:border-slate-200 hover:bg-slate-50 active:scale-[0.99]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      {item.kind === "piste" && (
+                        <span className={`size-3 shrink-0 rounded-full ${diffBarClass(item.difficulty)}`} />
+                      )}
+                      {item.kind === "lift" && (
+                        <span className="shrink-0 rounded-lg bg-[#0f1d2a] px-2 py-0.5 text-[11px] font-bold text-white">
+                          {spec?.shortCode ?? "RM"}
+                        </span>
+                      )}
+                      {item.kind === "poi" && (
+                        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-orange-100 text-orange-700">
+                          {isFoodPoi(item) ? (
+                            <Utensils className="size-3.5" />
+                          ) : (
+                            <Mountain className="size-3.5" />
+                          )}
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-slate-950">
+                          {item.name}
+                        </div>
+                        <div className="truncate text-xs text-slate-500">
+                          {item.kind === "lift"
+                            ? [
+                                spec?.seatsLabel,
+                                spec?.verticalM ? `+${spec.verticalM} m` : null,
+                                spec?.speedMps ? `${spec.speedMps.toString().replace(".", ",")} m/s` : null,
+                                spec?.sector,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : item.kind === "piste"
+                              ? `${diffLabel(item.difficulty)} · ${formatKm(item.lengthM)}${
+                                  item.top > item.base ? ` · -${Math.round(item.top - item.base)} m` : ""
+                                }`
+                              : `${poiLabel(item.poiKind)} · ${Math.round(item.top)} m`}
+                        </div>
+                      </div>
+                    </div>
+                    <Compass className="size-4 shrink-0 text-slate-400" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {sheet?.kind === "friends" && (
+          <FriendsSheet
+            creds={session.creds}
+            members={session.members}
+            pings={session.pings}
+            messages={session.messages}
+            syncStatus={session.syncStatus}
+            error={session.error}
+            busy={session.busy}
+            unreadChat={session.unreadChat}
+            initialJoinCode={initialJoinCode}
+            defaultName={savedName}
+            gpsActive={gpsEnabled}
+            onEnableGps={() => setGpsEnabled(true)}
+            onCreate={handleCreateSession}
+            onJoin={handleJoinSession}
+            onLeave={session.leave}
+            onKick={session.kick}
+            onSendPing={(kind, label) => session.sendPing({ kind, label })}
+            onSendMessage={session.sendMessage}
+            onLocateMember={locateMember}
+            onLocatePing={locatePing}
+            onChatOpenChange={session.setChatOpen}
+            onClose={() => setSheet(null)}
+          />
+        )}
+
+        {sheet?.kind === "outing" && (
+          <div className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 px-4 pt-3 pb-5 text-slate-900 shadow-2xl backdrop-blur-md">
+            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950">Ma sortie ski</h2>
+                <p className="text-xs text-slate-500">
+                  Suivi local, batterie & calcul d&apos;itinéraire
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSheet(null)}
+                aria-label="Fermer"
+                className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-slate-600"
+              >
                 <X className="size-5" />
               </button>
             </div>
 
-            {sheet.kind === "install" && (
-              <div className="space-y-4 text-sm leading-relaxed">
-                <div className="flex items-center gap-3">
-                  <img src="/__grok/icon-180.png" alt="" width={64} height={64} className="size-16 rounded-[18px]" />
-                  <div>
-                    <p className="text-base font-semibold">Isola Piste</p>
-                    <p className="text-muted">Cette icône s'ajoute sur l'écran d'accueil, en plein écran.</p>
+            <div className="mt-3.5 space-y-3 overflow-y-auto">
+              {/* Recorder Stats */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-2xl bg-slate-50 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">Distance</div>
+                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
+                    {formatKm(outing.distanceM)}
                   </div>
                 </div>
-                <div className={iosHelp ? "rounded-2xl bg-paper p-3" : "rounded-2xl border border-line p-3"}>
-                  <p className="font-semibold">iPhone et iPad</p>
-                  <ol className="mt-2 list-decimal space-y-1 pl-5">
-                    <li>Ouvre la page dans Safari. Chrome sur iPhone ne peut pas poser l'icône.</li>
-                    <li>Touche Partager, le carré avec la flèche.</li>
-                    <li>Choisis Sur l'écran d'accueil, puis Ajouter.</li>
-                  </ol>
+                <div className="rounded-2xl bg-slate-50 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">Durée</div>
+                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
+                    {outing.startedAt
+                      ? formatDuration(((outing.endedAt ?? Date.now()) - outing.startedAt) / 1000)
+                      : "0 min"}
+                  </div>
                 </div>
-                <div className={!iosHelp ? "rounded-2xl bg-paper p-3" : "rounded-2xl border border-line p-3"}>
-                  <p className="font-semibold">Android</p>
-                  <ol className="mt-2 list-decimal space-y-1 pl-5">
-                    <li>Ouvre la page dans Chrome.</li>
-                    <li>Menu en haut à droite, les trois points.</li>
-                    <li>Choisis Installer l'application, ou Ajouter à l'écran d'accueil, puis confirme.</li>
-                  </ol>
+                <div className="rounded-2xl bg-slate-50 p-3">
+                  <div className="text-[11px] font-medium text-slate-500">Vitesse max</div>
+                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
+                    {formatKmh(outing.maxMps)} <span className="text-xs font-medium">km/h</span>
+                  </div>
                 </div>
               </div>
-            )}
 
-            {sheet.kind === "group" && (
-              <div className="space-y-4">
-                <p className="text-sm text-pretty text-muted">
-                  Le groupe est indépendant de ta session. Une personne crée le code et peut retirer un skieur. Les autres rejoignent, ou quittent pour fonder leur propre groupe. Chacun a un point de couleur.
-                </p>
-                {groupNote && <p className="rounded-2xl bg-paper px-3 py-2 text-sm">{groupNote}</p>}
-                <label className="block text-sm font-semibold">
-                  Ton prénom
-                  <input
-                    value={name}
-                    maxLength={16}
-                    disabled={Boolean(room)}
-                    onChange={(event) => setName(event.target.value.slice(0, 16))}
-                    className="mt-1 min-h-11 w-full rounded-xl border border-line bg-paper px-3 text-base"
-                  />
-                </label>
-                {room ? (
-                  <>
-                    <p className="text-center text-sm font-semibold">{role === "admin" ? "Tu es l'administrateur" : "Tu as rejoint le groupe"}</p>
-                    <p className="font-display text-center text-5xl tracking-[0.3em]">{code}</p>
-                    <p className="text-center text-sm text-muted">
-                      {role === "admin" ? "Donne ce code. Huit skieurs maximum." : "Seul l'administrateur peut exclure quelqu'un."}
-                    </p>
-                    <ul className="space-y-2">
-                      <li className="flex items-center gap-3 rounded-2xl bg-paper px-3 py-2">
-                        <span className={`size-3 rounded-full ${SKIER_BG[myColor]}`} />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-semibold">{name} · toi{role === "admin" ? " · admin" : ""}</p>
-                          <p className="text-sm text-muted">{match ? match.name : "Position en attente"}</p>
-                        </div>
-                      </li>
-                      {buddies.map((buddy) => {
-                        const dist = fix && buddy.fix ? haversine(fix.lon, fix.lat, buddy.fix.lon, buddy.fix.lat) : null;
-                        return (
-                          <li key={buddy.id} className="flex items-center gap-2 rounded-2xl bg-paper px-3 py-2">
-                            <span className={`size-3 shrink-0 rounded-full ${SKIER_BG[buddy.colorIndex] ?? SKIER_BG[0]}`} />
-                            <div className="min-w-0 flex-1">
-                              <p className="font-semibold">{buddy.name}</p>
-                              <p className="text-sm text-muted">
-                                {buddy.connection === "failed"
-                                  ? "Connexion impossible"
-                                  : buddy.fix
-                                    ? `${buddy.fix.segName ?? "Sur le domaine"}${dist != null ? ` · ${formatKm(dist)}` : ""}`
-                                    : "En ligne, sans GPS"}
-                              </p>
-                            </div>
-                            {buddy.fix && (
-                              <button
-                                type="button"
-                                className="min-h-11 rounded-full bg-glacier px-3 text-sm font-semibold text-snow"
-                                onClick={() => goTo(buddy.fix!.lon, buddy.fix!.lat, buddy.name, buddy.id)}
-                              >
-                                Rejoindre
-                              </button>
-                            )}
-                            {role === "admin" && (
-                              <button
-                                type="button"
-                                className="flex size-11 items-center justify-center rounded-full bg-snow text-ink"
-                                aria-label={`Retirer ${buddy.name}`}
-                                onClick={() => {
-                                  setHidden((list) => (list.includes(buddy.id) ? list : [...list, buddy.id]));
-                                  setKickId(buddy.id);
-                                }}
-                              >
-                                <UserMinus className="size-4" />
-                              </button>
-                            )}
-                          </li>
-                        );
-                      })}
-                      {buddies.length === 0 && <li className="text-sm text-muted">En attente des autres avec ce code.</li>}
-                    </ul>
-                    <button type="button" className="min-h-11 w-full rounded-full bg-ink text-sm font-semibold text-snow" onClick={() => leaveGroup(false)}>
-                      Quitter le groupe
-                    </button>
-                  </>
+              {/* Start / Stop / Export Buttons */}
+              <div className="flex gap-2">
+                {!outing.active ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!gpsEnabled) setGpsEnabled(true);
+                      setOuting({ ...EMPTY_OUTING, active: true, startedAt: Date.now() });
+                    }}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0f1d2a] py-3 text-sm font-semibold text-white active:scale-[0.98]"
+                  >
+                    <Play className="size-4 fill-current" />
+                    Démarrer l&apos;enregistrement
+                  </button>
                 ) : (
-                  <>
-                    <button type="button" className="min-h-11 w-full rounded-full bg-sun text-sm font-semibold text-ink" onClick={createGroup}>
-                      Créer un groupe
-                    </button>
-                    <label className="block text-sm font-semibold">
-                      Code reçu
-                      <input
-                        value={codeDraft}
-                        onChange={(event) => setCodeDraft(normalizeCode(event.target.value))}
-                        placeholder="AB7K"
-                        className="mt-1 min-h-11 w-full rounded-xl border border-line bg-paper px-3 text-base tracking-widest uppercase"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={codeDraft.length < 4}
-                      className="min-h-11 w-full rounded-full bg-glacier text-sm font-semibold text-snow disabled:opacity-40"
-                      onClick={joinGroup}
-                    >
-                      Rejoindre
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => setOuting((cur) => finishOuting(cur))}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-red-600 py-3 text-sm font-semibold text-white active:scale-[0.98]"
+                  >
+                    <Square className="size-4 fill-current" />
+                    Terminer la sortie
+                  </button>
+                )}
+
+                {outing.startedAt && (
+                  <button
+                    type="button"
+                    onClick={() => downloadOutingRecap(outing)}
+                    aria-label="Télécharger le récap"
+                    className="flex items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700"
+                  >
+                    <Download className="size-4" />
+                    Récap
+                  </button>
                 )}
               </div>
-            )}
 
-            {sheet.kind === "domain" && (
-              <div>
-                <div className="relative">
-                  <Search className="absolute top-3 left-3 size-4 text-muted" />
-                  <input
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="Piste, remontée, resto…"
-                    className="min-h-11 w-full rounded-xl border border-line bg-paper pr-3 pl-9 text-base"
-                  />
+              {/* Screen Wake Lock Toggle */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Sun className="size-4 text-amber-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Garder l&apos;écran allumé
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {wakeLockSupported
+                          ? wakeLockActive
+                            ? "Écran maintenu actif (Wake Lock)"
+                            : "Empêche la mise en veille sur les pistes"
+                          : "Non pris en charge par ce navigateur"}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!wakeLockSupported}
+                    onClick={() => setWakeLockWanted((w) => !w)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
+                      wakeLockWanted ? "bg-[#0e7c9b] text-white" : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
+                    {wakeLockWanted ? "Actif" : "Off"}
+                  </button>
                 </div>
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      ["piste", "Pistes"],
-                      ["lift", "Remontées"],
-                      ["poi", "Lieux"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button key={id} type="button" className={`min-h-11 rounded-full text-sm font-semibold ${domainTab === id ? "bg-ink text-snow" : "bg-paper"}`} onClick={() => setDomainTab(id)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <ul className="mt-3 space-y-2">
-                  {filtered.map((item) => (
-                    <li key={item.id}>
-                      <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-2xl bg-paper px-3 py-2 text-left" onClick={() => { setHighlightIds(item.segIds); setSheet({ kind: "detail", item }); }}>
-                        <span className={`h-8 w-1.5 rounded-full ${item.kind === "piste" ? diffBarClass(item.difficulty) : "bg-ink"}`} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block font-semibold">{item.name}</span>
-                          <span className="block text-sm text-muted">
-                            {item.kind === "piste" && `${diffLabel(item.difficulty)} · ${formatKm(item.lengthM)} · ${item.top - item.base} m`}
-                            {item.kind === "lift" && `${liftLabel(item.aerialway)} · ${formatKm(item.lengthM)} · +${item.top - item.base} m`}
-                            {item.kind === "poi" && `${poiLabel(item.poiKind)} · ${item.top} m`}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-4 text-xs text-muted">Tracés {resort.source}. Altitudes EU-DEM, indicatives.</p>
-              </div>
-            )}
-
-            {sheet.kind === "detail" && (
-              <Detail
-                item={sheet.item}
-                point={sheet.point}
-                onGo={(lon, lat, label) => goTo(lon, lat, label)}
-              />
-            )}
-
-            {sheet.kind === "route" && (
-              <RouteBody route={route} showAlt={showAlt} onToggleAlt={() => setShowAlt((value) => !value)} />
-            )}
-
-            {sheet.kind === "session" && (
-              <div className="space-y-3 text-sm">
-                <p className="text-muted">
-                  {session.active
-                    ? "Session en cours, sur ce téléphone seulement. Arrête-la pour télécharger le récapitulatif."
-                    : session.startedAt
-                      ? "Dernière session. Tu peux retélécharger le fichier."
-                      : "Lance une session pour enregistrer pistes, remontées, temps et vitesses."}
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                  Astuce navigateur : sur smartphone, le GPS web se met en pause si l&apos;écran est verrouillé longtemps. Garde l&apos;app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position.
                 </p>
-                <ul className="grid grid-cols-2 gap-2">
-                  <Stat label="Temps de ski" value={formatDuration(skiMs / 1000)} dark={false} />
-                  <Stat label="Sur les pistes" value={formatDuration(session.pisteMs / 1000)} dark={false} />
-                  <Stat label="Remontées" value={formatDuration(session.liftMs / 1000)} dark={false} />
-                  <Stat label="Distance" value={formatKm(session.distanceM)} dark={false} />
-                  <Stat label="Vitesse max" value={`${formatKmh(session.maxMps)} km/h`} dark={false} />
-                  <Stat label="Moyenne piste" value={`${formatKmh(avg)} km/h`} dark={false} />
-                </ul>
-                {runs.length > 0 && (
-                  <ol className="space-y-2">
-                    {runs.map((visit, index) => (
-                      <li key={`${visit.segId}-${visit.startedAt}`} className="rounded-2xl bg-paper px-3 py-2">
-                        <p className="font-semibold">
-                          {index + 1}. {visit.kind === "lift" ? "Remontée" : `Piste ${diffLabel(visit.difficulty).toLowerCase()}`} · {visit.name}
-                        </p>
-                        <p className="text-muted">
-                          {formatDuration(Math.max(0, visit.endedAt - visit.startedAt) / 1000)} · {formatKm(visit.distanceM)}
-                        </p>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-                {!session.active && session.startedAt && (
-                  <button type="button" className="min-h-11 w-full rounded-full bg-ink text-sm font-semibold text-snow" onClick={() => downloadRecap(session)}>
-                    Télécharger le récapitulatif
-                  </button>
-                )}
-                {session.active && (
-                  <button type="button" className="min-h-11 w-full rounded-full bg-sun text-sm font-semibold text-ink" onClick={stopSession}>
-                    <Square className="mr-1 inline size-4" />
-                    Arrêter et télécharger
-                  </button>
-                )}
               </div>
-            )}
+
+              {/* Quick Route Shortcut */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDomainFilter("all");
+                  setSheet({ kind: "domain" });
+                }}
+                className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Route className="size-4 text-[#0e7c9b]" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Calculer un itinéraire A → B
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Choisis une piste, remontée ou resto puis « Itinéraire vers ici »
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </div>
           </div>
+        )}
+      </div>
+
+      {/* Bottom Navigation Bar (4 Glove-Friendly Tabs) */}
+      <nav className="absolute inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,29,42,0.06)] backdrop-blur-md">
+        <div className="mx-auto grid h-[64px] max-w-lg grid-cols-4 px-2">
+          <NavTab
+            active={sheet === null}
+            icon={<MapIcon className="size-5" />}
+            label="Carte"
+            onClick={() => setSheet(null)}
+          />
+          <NavTab
+            active={sheet?.kind === "domain" || sheet?.kind === "detail"}
+            icon={<Compass className="size-5" />}
+            label="Domaine"
+            onClick={() =>
+              setSheet((cur) => (cur?.kind === "domain" ? null : { kind: "domain" }))
+            }
+          />
+          <NavTab
+            active={sheet?.kind === "friends"}
+            icon={
+              session.creds ? (
+                <Radio className="size-5 text-emerald-600" />
+              ) : (
+                <Users className="size-5" />
+              )
+            }
+            label={session.creds ? `Amis (${session.members.length})` : "Amis"}
+            badge={session.unreadChat > 0 ? session.unreadChat : undefined}
+            onClick={() =>
+              setSheet((cur) => (cur?.kind === "friends" ? null : { kind: "friends" }))
+            }
+          />
+          <NavTab
+            active={sheet?.kind === "outing"}
+            icon={
+              <Activity className={`size-5 ${outing.active ? "text-red-600" : ""}`} />
+            }
+            label="Sortie"
+            dot={outing.active}
+            onClick={() =>
+              setSheet((cur) => (cur?.kind === "outing" ? null : { kind: "outing" }))
+            }
+          />
         </div>
-      )}
-    </main>
-  );
-}
-
-function Stat({ label, value, unit, dark = true }: { label: string; value: string; unit?: string; dark?: boolean }) {
-  return (
-    <div className={dark ? "rounded-2xl bg-night-2 px-2 py-2" : "rounded-2xl bg-paper px-2 py-2"}>
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className="font-display text-2xl leading-none tabular-nums">
-        {value}
-        {unit ? <span className="ml-1 font-sans text-xs text-muted">{unit}</span> : null}
-      </dd>
+      </nav>
     </div>
   );
 }
 
-function Detail({
-  item,
-  point,
-  onGo,
+function NavTab({
+  active,
+  icon,
+  label,
+  badge,
+  dot,
+  onClick,
 }: {
-  item: CatalogItem;
-  point?: { lon: number; lat: number };
-  onGo: (lon: number, lat: number, label: string) => void;
+  active: boolean;
+  icon: React.ReactNode;
+  label: string;
+  badge?: number;
+  dot?: boolean;
+  onClick: () => void;
 }) {
-  const arrival = arrivalOf(item);
   return (
-    <div className="space-y-3 text-sm">
-      <p className="text-muted">
-        {item.kind === "piste" && `${diffLabel(item.difficulty)} · ${formatKm(item.lengthM)} · dénivelé ${item.top - item.base} m · ${item.base}–${item.top} m`}
-        {item.kind === "lift" && `${liftLabel(item.aerialway)} · ${formatKm(item.lengthM)} · montée ${item.top - item.base} m · ${item.base}–${item.top} m`}
-        {item.kind === "poi" && `${poiLabel(item.poiKind)} · ${item.top} m`}
-      </p>
-      <button type="button" className="min-h-11 w-full rounded-full bg-sun text-sm font-semibold text-ink" onClick={() => onGo(arrival.lon, arrival.lat, arrival.label)}>
-        {item.kind === "piste" ? "Itinéraire jusqu'au haut" : item.kind === "lift" ? "Itinéraire jusqu'au départ" : "Y aller"}
-      </button>
-      {point && item.kind !== "poi" && (
-        <button type="button" className="min-h-11 w-full rounded-full bg-ink text-sm font-semibold text-snow" onClick={() => onGo(point.lon, point.lat, item.name)}>
-          Jusqu'au point touché
-        </button>
-      )}
-      <p className="text-xs text-muted">L'itinéraire enchaîne les remontées et les pistes par leur nom. Un second chemin est proposé quand un autre jeu de remontées existe.</p>
-    </div>
+    <button
+      type="button"
+      onClick={onClick}
+      className={`relative flex flex-col items-center justify-center gap-0.5 rounded-2xl transition active:scale-95 ${
+        active ? "text-[#0e7c9b]" : "text-slate-500"
+      }`}
+    >
+      <div className="relative">
+        {icon}
+        {badge != null && badge > 0 && (
+          <span className="absolute -top-1.5 -right-2.5 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+            {badge > 9 ? "9+" : badge}
+          </span>
+        )}
+        {dot && (
+          <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-red-600" />
+        )}
+      </div>
+      <span className="text-[11px] font-semibold">{label}</span>
+    </button>
   );
 }
-
-function RouteBody({
-  route,
-  showAlt,
-  onToggleAlt,
-}: {
-  route: RoutePlan | null;
-  showAlt: boolean;
-  onToggleAlt: () => void;
-}) {
-  if (!route) return <p className="text-sm text-muted">Lance le GPS ou la démo pour calculer depuis ta position.</p>;
-  if (!route.ok) return <p className="text-sm">{route.reason}</p>;
-  if (route.steps.length === 0) return <p className="text-sm">Tu y es déjà.</p>;
-  const shown = showAlt && route.alt ? route.alt : route;
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted">
-        {formatKm(shown.distanceM)} · environ {formatDuration(shown.seconds)}
-        {showAlt ? " · autre chemin" : ""}
-      </p>
-      <ol className="space-y-2">
-        {shown.steps.map((step, index) => (
-          <li key={`${step.segId}-${index}`} className="flex gap-3 rounded-2xl bg-paper px-3 py-2">
-            <span className="font-display text-2xl leading-none text-glacier">{index + 1}</span>
-            <span>
-              <span className="block font-semibold">
-                {step.kind === "lift" ? `${liftLabel(step.aerialway)} ${step.name}` : step.kind === "link" ? "Liaison" : `Piste ${diffLabel(step.difficulty).toLowerCase()} ${step.name}`}
-              </span>
-              <span className="text-sm text-muted">
-                {formatKm(step.lengthM)} · {step.kind === "lift" ? "montée" : "descente"}
-              </span>
-            </span>
-          </li>
-        ))}
-      </ol>
-      {route.alt && (
-        <button type="button" className="min-h-11 w-full rounded-full bg-ink text-sm font-semibold text-snow" onClick={onToggleAlt}>
-          {showAlt ? "Chemin principal" : "Autre combinaison de remontées"}
-        </button>
-      )}
-    </div>
-  );
-}
-
-type BeforeInstallPromptEvent = Event & {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-};

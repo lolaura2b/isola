@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  QuickPingKind,
+  SessionCredentials,
+  SessionFixInput,
+  SessionMember,
+  SessionMessage,
+  SessionPing,
+  SessionSyncPayload,
+} from "@/lib/sessions-types";
+
+const CREDS_KEY = "isola-session-creds-v1";
+const POLL_MS = 3500;
+
+function loadStoredCreds(): SessionCredentials | null {
+  try {
+    const raw = localStorage.getItem(CREDS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SessionCredentials>;
+    if (parsed.code && parsed.memberId && parsed.token && parsed.name) {
+      return {
+        code: parsed.code,
+        memberId: parsed.memberId,
+        token: parsed.token,
+        name: parsed.name,
+        role: parsed.role === "admin" ? "admin" : "member",
+        colorIndex: typeof parsed.colorIndex === "number" ? parsed.colorIndex : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredCreds(creds: SessionCredentials | null) {
+  try {
+    if (creds) localStorage.setItem(CREDS_KEY, JSON.stringify(creds));
+    else localStorage.removeItem(CREDS_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function postSession<T>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetch("/api/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+  if (!res.ok) {
+    const err = new Error(data.error || "Erreur réseau") as Error & { code?: string; status?: number };
+    err.code = data.code;
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+export function useSkiSession(options: {
+  gpsActive: boolean;
+  latestFixRef: { current: SessionFixInput | null };
+  onNewPing?: (ping: SessionPing) => void;
+}) {
+  const [creds, setCreds] = useState<SessionCredentials | null>(() =>
+    typeof window !== "undefined" ? loadStoredCreds() : null,
+  );
+  const [members, setMembers] = useState<SessionMember[]>([]);
+  const [pings, setPings] = useState<SessionPing[]>([]);
+  const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "live" | "retrying">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+
+  const chatOpenRef = useRef(false);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
+  const seenPingIdsRef = useRef<Set<string>>(new Set());
+  const initializedFeedRef = useRef(false);
+  const onNewPingRef = useRef(options.onNewPing);
+  onNewPingRef.current = options.onNewPing;
+  const gpsActiveRef = useRef(options.gpsActive);
+  gpsActiveRef.current = options.gpsActive;
+
+  const setChatOpen = useCallback((open: boolean) => {
+    chatOpenRef.current = open;
+    if (open) setUnreadChat(0);
+  }, []);
+
+  const resetLocalState = useCallback(() => {
+    setCreds(null);
+    saveStoredCreds(null);
+    setMembers([]);
+    setPings([]);
+    setMessages([]);
+    setSyncStatus("idle");
+    setUnreadChat(0);
+    seenMsgIdsRef.current.clear();
+    seenPingIdsRef.current.clear();
+    initializedFeedRef.current = false;
+  }, []);
+
+  const syncNow = useCallback(
+    async (overrideCreds?: SessionCredentials | null) => {
+      const active = overrideCreds ?? creds;
+      if (!active) return;
+      try {
+        const data = await postSession<SessionSyncPayload>({
+          action: "sync",
+          code: active.code,
+          memberId: active.memberId,
+          token: active.token,
+          gpsActive: gpsActiveRef.current,
+          fix: gpsActiveRef.current ? options.latestFixRef.current : null,
+        });
+
+        setMembers(data.members);
+        setPings(data.pings);
+        setMessages(data.messages);
+        setSyncStatus("live");
+        setError(null);
+
+        if (data.me.role !== active.role || data.me.colorIndex !== active.colorIndex) {
+          const updated = { ...active, role: data.me.role, colorIndex: data.me.colorIndex };
+          setCreds(updated);
+          saveStoredCreds(updated);
+        }
+
+        // Track unread messages & new pings from others
+        if (!initializedFeedRef.current) {
+          for (const m of data.messages) seenMsgIdsRef.current.add(m.id);
+          for (const p of data.pings) seenPingIdsRef.current.add(p.id);
+          initializedFeedRef.current = true;
+        } else {
+          let addedUnread = 0;
+          for (const m of data.messages) {
+            if (!seenMsgIdsRef.current.has(m.id)) {
+              seenMsgIdsRef.current.add(m.id);
+              if (m.memberId !== active.memberId && !chatOpenRef.current) {
+                addedUnread += 1;
+              }
+            }
+          }
+          if (addedUnread > 0) setUnreadChat((u) => u + addedUnread);
+
+          for (const p of data.pings) {
+            if (!seenPingIdsRef.current.has(p.id)) {
+              seenPingIdsRef.current.add(p.id);
+              if (p.memberId !== active.memberId) {
+                onNewPingRef.current?.(p);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        const e = err as Error & { code?: string; status?: number };
+        if (e.code === "KICKED" || e.code === "SESSION_NOT_FOUND" || e.code === "UNAUTHORIZED") {
+          setError(e.message);
+          resetLocalState();
+          return;
+        }
+        setSyncStatus("retrying");
+      }
+    },
+    [creds, options.latestFixRef, resetLocalState],
+  );
+
+  // Polling loop while in a session
+  useEffect(() => {
+    if (!creds) {
+      setSyncStatus("idle");
+      return;
+    }
+    setSyncStatus("syncing");
+    void syncNow(creds);
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void syncNow(creds);
+    }, POLL_MS);
+
+    const onVis = () => {
+      if (document.visibilityState === "visible") void syncNow(creds);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [creds, syncNow]);
+
+  // Immediately push GPS off state when user turns off GPS
+  useEffect(() => {
+    if (creds && !options.gpsActive) {
+      void syncNow(creds);
+    }
+  }, [creds, options.gpsActive, syncNow]);
+
+  const create = useCallback(
+    async (name: string) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await postSession<SessionCredentials>({ action: "create", name });
+        initializedFeedRef.current = false;
+        seenMsgIdsRef.current.clear();
+        seenPingIdsRef.current.clear();
+        setCreds(res);
+        saveStoredCreds(res);
+        return res;
+      } catch (err) {
+        setError((err as Error).message);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+
+  const join = useCallback(async (code: string, name: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await postSession<SessionCredentials>({ action: "join", code, name });
+      initializedFeedRef.current = false;
+      seenMsgIdsRef.current.clear();
+      seenPingIdsRef.current.clear();
+      setCreds(res);
+      saveStoredCreds(res);
+      return res;
+    } catch (err) {
+      setError((err as Error).message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const leave = useCallback(async () => {
+    const active = creds;
+    resetLocalState();
+    if (!active) return;
+    try {
+      await postSession({
+        action: "leave",
+        code: active.code,
+        memberId: active.memberId,
+        token: active.token,
+      });
+    } catch {
+      // ignore network error on leave
+    }
+  }, [creds, resetLocalState]);
+
+  const kick = useCallback(
+    async (targetId: string) => {
+      if (!creds) return;
+      try {
+        await postSession({
+          action: "kick",
+          code: creds.code,
+          memberId: creds.memberId,
+          token: creds.token,
+          targetId,
+        });
+        await syncNow(creds);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    },
+    [creds, syncNow],
+  );
+
+  const sendPing = useCallback(
+    async (input: { kind: QuickPingKind; label: string; lon?: number | null; lat?: number | null; segName?: string | null }) => {
+      if (!creds) return false;
+      try {
+        const ping = await postSession<SessionPing>({
+          action: "ping",
+          code: creds.code,
+          memberId: creds.memberId,
+          token: creds.token,
+          kind: input.kind,
+          label: input.label,
+          lon: input.lon ?? options.latestFixRef.current?.lon ?? null,
+          lat: input.lat ?? options.latestFixRef.current?.lat ?? null,
+          segName: input.segName ?? options.latestFixRef.current?.segName ?? null,
+        });
+        seenPingIdsRef.current.add(ping.id);
+        setPings((prev) => [ping, ...prev.filter((p) => p.id !== ping.id)].slice(0, 25));
+        return true;
+      } catch (err) {
+        setError((err as Error).message);
+        return false;
+      }
+    },
+    [creds, options.latestFixRef],
+  );
+
+  const sendMessage = useCallback(
+    async (body: string) => {
+      if (!creds || !body.trim()) return false;
+      try {
+        const msg = await postSession<SessionMessage>({
+          action: "message",
+          code: creds.code,
+          memberId: creds.memberId,
+          token: creds.token,
+          body,
+        });
+        seenMsgIdsRef.current.add(msg.id);
+        setMessages((prev) => [...prev, msg]);
+        return true;
+      } catch (err) {
+        setError((err as Error).message);
+        return false;
+      }
+    },
+    [creds],
+  );
+
+  return {
+    creds,
+    members,
+    pings,
+    messages,
+    syncStatus,
+    error,
+    setError,
+    busy,
+    unreadChat,
+    setChatOpen,
+    create,
+    join,
+    leave,
+    kick,
+    sendPing,
+    sendMessage,
+    syncNow,
+  };
+}
