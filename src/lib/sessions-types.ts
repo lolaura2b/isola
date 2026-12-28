@@ -31,6 +31,7 @@ export type SessionFixInput = {
 export type SessionMember = {
   id: string;
   name: string;
+  avatar?: string | null;
   colorIndex: number;
   role: SessionRole;
   lon: number | null;
@@ -72,6 +73,7 @@ export type SessionCredentials = {
   memberId: string;
   token: string;
   name: string;
+  avatar?: string | null;
   role: SessionRole;
   colorIndex: number;
 };
@@ -82,6 +84,8 @@ export type SessionSyncPayload = {
   serverTime: string;
   me: {
     id: string;
+    name?: string;
+    avatar?: string | null;
     role: SessionRole;
     colorIndex: number;
   };

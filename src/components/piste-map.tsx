@@ -6,6 +6,16 @@ import { resort, type Difficulty, type Segment } from "@/lib/network";
 import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
 import { SKIER_VAR } from "@/lib/ski";
 import { endpointsOfSegments, type GeoBounds } from "@/lib/domain-helpers";
+import { skierBadgeGlyph } from "@/lib/avatars";
+import {
+  applyButtonZoom,
+  applyPan,
+  applyPinch,
+  applyWheelZoom,
+  reanchorGesture,
+  type GestureState,
+  type MapView,
+} from "@/lib/map-view";
 
 export type MapFix = {
   lon: number;
@@ -17,6 +27,7 @@ export type MapFix = {
 export type BuddyDot = {
   id: string;
   name: string;
+  avatar?: string | null;
   colorIndex: number;
   lon: number;
   lat: number;
@@ -38,7 +49,7 @@ export type TapHit =
   | { type: "peer"; peerId: string }
   | { type: "ping"; pingId: string };
 
-type View = { cx: number; cy: number; scale: number };
+type View = MapView;
 export type BaseMap = "ski" | "topo" | "sat";
 
 type Tile = {
@@ -369,44 +380,29 @@ export function PisteMap({
     animateTo(computeFitAll(size.w, size.h), 320);
   }, [onUserInteract, animateTo, computeFitAll, size.w, size.h]);
 
+  const commitView = useCallback((nextView: View) => {
+    viewRef.current = nextView;
+    setView(nextView);
+  }, []);
+
   // Pointer & pinch gestures
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{
-    moved: boolean;
-    startX: number;
-    startY: number;
-    startView: View;
-    pinchDist: number;
-    pinchMid: { x: number; y: number };
-  } | null>(null);
+  const gesture = useRef<GestureState | null>(null);
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const pts = [...pointers.current.values()];
-    if (pts.length === 1) {
-      gesture.current = {
-        moved: false,
-        startX: e.clientX,
-        startY: e.clientY,
-        startView: viewRef.current,
-        pinchDist: 0,
-        pinchMid: { x: e.clientX, y: e.clientY },
-      };
-    } else if (pts.length === 2) {
+    if (pts.length >= 2) {
       stopAnim();
       onUserInteract();
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      gesture.current = {
-        moved: true,
-        startX: 0,
-        startY: 0,
-        startView: viewRef.current,
-        pinchDist: Math.max(10, dist),
-        pinchMid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
-      };
     }
+    gesture.current = reanchorGesture(pts, viewRef.current, gesture.current);
   };
 
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -417,35 +413,35 @@ export function PisteMap({
     const pts = [...pointers.current.values()];
 
     if (pts.length === 1) {
-      const dx = e.clientX - g.startX;
-      const dy = e.clientY - g.startY;
+      const dx = pts[0].x - g.startX;
+      const dy = pts[0].y - g.startY;
       if (!g.moved && Math.hypot(dx, dy) > 6) {
         g.moved = true;
         stopAnim();
         onUserInteract();
       }
       if (g.moved) {
-        setView({
-          ...g.startView,
-          cx: g.startView.cx - dx / g.startView.scale,
-          cy: g.startView.cy + dy / g.startView.scale,
-        });
+        commitView(
+          applyPan(g.startView, dx, dy, projected.bounds, size, fitScale.current),
+        );
       }
     } else if (pts.length >= 2 && g.pinchDist > 0) {
       const rect = wrapRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      if (!rect || rect.width < 10 || rect.height < 10) return;
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
-      const minS = Math.max(fitScale.current, 0.02) * 0.65;
-      const maxS = Math.max(fitScale.current, 0.02) * 18;
-      const nextScale = Math.max(minS, Math.min(maxS, g.startView.scale * (dist / g.pinchDist)));
-      const anchorWorldX = g.startView.cx + (g.pinchMid.x - rect.left - size.w / 2) / g.startView.scale;
-      const anchorWorldY = g.startView.cy - (g.pinchMid.y - rect.top - size.h / 2) / g.startView.scale;
-      setView({
-        scale: nextScale,
-        cx: anchorWorldX - (mid.x - rect.left - size.w / 2) / nextScale,
-        cy: anchorWorldY + (mid.y - rect.top - size.h / 2) / nextScale,
-      });
+      commitView(
+        applyPinch(
+          g.startView,
+          g.pinchMid,
+          mid,
+          g.pinchDist,
+          dist,
+          { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          projected.bounds,
+          fitScale.current,
+        ),
+      );
     }
   };
 
@@ -472,11 +468,11 @@ export function PisteMap({
       }
     }
 
-    // 2. Buddies
+    // 2. Buddies (generous glove-friendly hit target for enlarged avatar badges)
     for (const b of buddies) {
       const p = project(b.lon, b.lat);
       const sp = toScreen(p.x, p.y);
-      if (Math.hypot(sp.x - sx, sp.y - sy) < 24) {
+      if (Math.hypot(sp.x - sx, sp.y - sy) < 32) {
         onTap({ type: "peer", peerId: b.id });
         return;
       }
@@ -526,9 +522,13 @@ export function PisteMap({
   const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const g = gesture.current;
     pointers.current.delete(e.pointerId);
-    if (pointers.current.size === 0) {
-      if (g && !g.moved) handleTapAt(e.clientX, e.clientY);
+    const remaining = [...pointers.current.values()];
+    if (remaining.length === 0) {
+      if (g && !g.moved && !g.wasPinching) handleTapAt(e.clientX, e.clientY);
       gesture.current = null;
+    } else {
+      // Re-anchor cleanly to remaining pointer(s) at the current view so lifting 1 of 2 fingers never teleports
+      gesture.current = reanchorGesture(remaining, viewRef.current, g);
     }
   };
 
@@ -537,22 +537,18 @@ export function PisteMap({
     stopAnim();
     onUserInteract();
     const rect = wrapRef.current?.getBoundingClientRect();
-    if (!rect) return;
+    if (!rect || rect.width < 10 || rect.height < 10) return;
     const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-    const minS = Math.max(fitScale.current, 0.02) * 0.65;
-    const maxS = Math.max(fitScale.current, 0.02) * 18;
-    setView((v) => {
-      const nextScale = Math.max(minS, Math.min(maxS, v.scale * factor));
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const wx = v.cx + (sx - size.w / 2) / v.scale;
-      const wy = v.cy - (sy - size.h / 2) / v.scale;
-      return {
-        scale: nextScale,
-        cx: wx - (sx - size.w / 2) / nextScale,
-        cy: wy + (sy - size.h / 2) / nextScale,
-      };
-    });
+    commitView(
+      applyWheelZoom(
+        viewRef.current,
+        factor,
+        { x: e.clientX, y: e.clientY },
+        { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        projected.bounds,
+        fitScale.current,
+      ),
+    );
   };
 
   const zoom = view.scale / Math.max(fitScale.current, 0.001);
@@ -741,7 +737,7 @@ export function PisteMap({
     <div
       ref={wrapRef}
       className="relative h-full w-full overflow-hidden select-none touch-none"
-      style={{ background: base === "sat" ? "#0f1d2a" : "#eaf2f7" }}
+      style={{ background: base === "sat" ? "#0f1d2a" : "#eaf2f7", touchAction: "none" }}
     >
       {/* Base Map Tiles */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" style={tileLayerStyle}>
@@ -775,7 +771,8 @@ export function PisteMap({
 
       {/* Vector Ski Map Layer */}
       <svg
-        className="absolute inset-0 h-full w-full"
+        className="absolute inset-0 h-full w-full touch-none"
+        style={{ touchAction: "none" }}
         viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -1216,62 +1213,88 @@ export function PisteMap({
           );
         })}
 
-        {/* Friends (never deleted after 15s — stale friends show dashed ring & muted opacity) */}
+        {/* Friends (big, unmistakable avatar badges — live halo when active, dashed ring when stale) */}
         {buddies.map((b) => {
           const p = project(b.lon, b.lat);
           const color = `var(${SKIER_VAR[b.colorIndex % SKIER_VAR.length]})`;
+          const glyph = skierBadgeGlyph(b.name, b.avatar);
           const badgeText = b.stale && b.agoLabel ? `${b.name} · ${b.agoLabel}` : b.name;
-          const bw = px(badgeText.length * 5.4 + 14);
+          const bw = px(badgeText.length * 6.3 + 22);
           return (
-            <g key={b.id} opacity={b.stale ? 0.72 : 1}>
+            <g key={b.id} opacity={b.stale ? 0.78 : 1}>
+              {!b.stale && (
+                <circle
+                  cx={p.x}
+                  cy={-p.y}
+                  r={px(21)}
+                  fill={color}
+                  fillOpacity={0.28}
+                  className="animate-map-pulse"
+                />
+              )}
               {b.stale && (
                 <circle
                   cx={p.x}
                   cy={-p.y}
-                  r={px(11.5)}
+                  r={px(19.5)}
                   fill="none"
                   stroke={color}
-                  strokeWidth={px(1.6)}
-                  strokeDasharray={`${px(3)} ${px(2.5)}`}
+                  strokeWidth={px(2)}
+                  strokeDasharray={`${px(3.5)} ${px(3)}`}
                 />
               )}
+              {/* Soft drop shadow for contrast on bright snow */}
+              <circle
+                cx={p.x}
+                cy={-p.y + px(1.8)}
+                r={px(16.2)}
+                fill="rgba(11,31,58,0.24)"
+              />
+              {/* Main circular skier badge */}
               <circle
                 cx={p.x}
                 cy={-p.y}
-                r={px(8)}
+                r={px(15)}
                 fill={color}
                 stroke="#ffffff"
-                strokeWidth={px(2.4)}
+                strokeWidth={px(3.2)}
               />
               <text
                 x={p.x}
-                y={-p.y + px(3.2)}
+                y={-p.y + px(glyph.isEmoji ? 5.6 : 4.8)}
                 textAnchor="middle"
-                fontSize={px(8.5)}
-                fontWeight={700}
+                fontSize={px(glyph.isEmoji ? 16 : 13.5)}
+                fontWeight={800}
                 fill="#ffffff"
                 style={{ pointerEvents: "none" }}
               >
-                {b.name.slice(0, 1).toUpperCase()}
+                {glyph.text}
               </text>
+              {/* High-contrast name pill */}
               <g style={{ pointerEvents: "none" }}>
                 <rect
                   x={p.x - bw / 2}
-                  y={-p.y - px(26)}
+                  y={-p.y - px(39)}
                   width={bw}
-                  height={px(16)}
-                  rx={px(8)}
-                  fill="#0f1d2a"
-                  fillOpacity={0.9}
+                  height={px(19.5)}
+                  rx={px(9.75)}
+                  fill="#0b1f3a"
+                  fillOpacity={0.94}
                   stroke="#ffffff"
-                  strokeWidth={px(1)}
+                  strokeWidth={px(1.4)}
+                />
+                <circle
+                  cx={p.x - bw / 2 + px(8.5)}
+                  cy={-p.y - px(29.25)}
+                  r={px(3.4)}
+                  fill={color}
                 />
                 <text
-                  x={p.x}
-                  y={-p.y - px(15)}
+                  x={p.x + px(4.5)}
+                  y={-p.y - px(25.6)}
                   textAnchor="middle"
-                  fontSize={px(8.8)}
-                  fontWeight={600}
+                  fontSize={px(10.5)}
+                  fontWeight={700}
                   fill="#ffffff"
                 >
                   {badgeText}
@@ -1346,10 +1369,9 @@ export function PisteMap({
             onClick={() => {
               stopAnim();
               onUserInteract();
-              setView((v) => ({
-                ...v,
-                scale: Math.min(Math.max(fitScale.current, 0.02) * 16, v.scale * 1.45),
-              }));
+              commitView(
+                applyButtonZoom(viewRef.current, 1.45, projected.bounds, size, fitScale.current),
+              );
             }}
             aria-label="Zoomer"
             className="flex size-11 items-center justify-center border-b border-slate-200/80 text-slate-900 active:bg-slate-100"
@@ -1361,10 +1383,9 @@ export function PisteMap({
             onClick={() => {
               stopAnim();
               onUserInteract();
-              setView((v) => ({
-                ...v,
-                scale: Math.max(Math.max(fitScale.current, 0.02) * 0.65, v.scale / 1.45),
-              }));
+              commitView(
+                applyButtonZoom(viewRef.current, 1 / 1.45, projected.bounds, size, fitScale.current),
+              );
             }}
             aria-label="Dézoomer"
             className="flex size-11 items-center justify-center border-b border-slate-200/80 text-slate-900 active:bg-slate-100"

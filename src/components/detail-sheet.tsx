@@ -75,18 +75,22 @@ export function DetailSheet({
   const isFood = isFoodPoi(item);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Don't hijack taps on buttons inside the header
-    if ((e.target as HTMLElement).closest("button")) return;
+    // Don't hijack taps on interactive controls inside the header
+    if (e.target instanceof Element && e.target.closest("button, input, textarea, a")) return;
     dragStartY.current = e.clientY;
     didDrag.current = false;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dragStartY.current === null) return;
     const dy = e.clientY - dragStartY.current;
     if (Math.abs(dy) > 6) didDrag.current = true;
-    setDragDeltaY(Math.max(-220, Math.min(220, dy)));
+    setDragDeltaY(Math.max(-220, Math.min(240, dy)));
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -94,16 +98,24 @@ export function DetailSheet({
     const dy = e.clientY - dragStartY.current;
     dragStartY.current = null;
     setDragDeltaY(0);
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
 
-    if (dy < -38) {
+    if (dy < -36) {
       // Swipe up
       updateSnap(snap === "collapsed" ? "peek" : "expanded");
-    } else if (dy > 38) {
+    } else if (dy > 36) {
       // Swipe down
-      updateSnap(snap === "expanded" ? "peek" : "collapsed");
+      if (snap === "collapsed") {
+        onClose();
+      } else {
+        updateSnap(snap === "expanded" ? "peek" : "collapsed");
+      }
     } else if (!didDrag.current) {
       // Tap on handle area toggles between peek & expanded (or collapsed -> peek)
       updateSnap(snap === "expanded" ? "peek" : snap === "collapsed" ? "peek" : "expanded");
@@ -124,7 +136,7 @@ export function DetailSheet({
   return (
     <div
       style={{
-        transform: dragDeltaY !== 0 ? `translateY(${Math.round(dragDeltaY * 0.25)}px)` : undefined,
+        transform: dragDeltaY !== 0 ? `translateY(${Math.round(dragDeltaY * 0.6)}px)` : undefined,
       }}
       className={`pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${heightClass}`}
     >

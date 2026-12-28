@@ -70,6 +70,16 @@ import {
   normalizeCode,
   poiLabel,
 } from "@/lib/ski";
+import { loadSavedAvatar, saveSavedAvatar, type AvatarId } from "@/lib/avatars";
+import {
+  aliasKey,
+  loadFriendAliases,
+  resolveDisplayName,
+  sanitizeAlias,
+  saveFriendAliases,
+  type FriendAliasMap,
+} from "@/lib/friend-aliases";
+import { useSheetDrag } from "@/lib/use-sheet-drag";
 import { useSkiSession } from "@/lib/use-ski-session";
 import { getIsolaNative } from "@/lib/native-bridge";
 
@@ -270,6 +280,15 @@ export function SkiApp() {
   const [savedName, setSavedName] = useState(() =>
     typeof window !== "undefined" ? loadSavedName() : "",
   );
+  const [savedAvatar, setSavedAvatar] = useState<AvatarId | null>(() =>
+    typeof window !== "undefined" ? loadSavedAvatar() : null,
+  );
+  const [friendAliases, setFriendAliases] = useState<FriendAliasMap>(() =>
+    typeof window !== "undefined" ? loadFriendAliases() : {},
+  );
+
+  const domainSheetDrag = useSheetDrag({ onDismiss: () => setSheet(null) });
+  const outingSheetDrag = useSheetDrag({ onDismiss: () => setSheet(null) });
 
   // Server-backed Friend Session
   const session = useSkiSession({
@@ -571,17 +590,63 @@ export function SkiApp() {
     [triggerFocus],
   );
 
-  const handleRouteToFriend = useCallback((friend: SessionMember) => {
-    if (friend.lon == null || friend.lat == null) return;
-    setRouteStart({ kind: "gps", label: "Ma position GPS" });
-    setRouteEnd({ kind: "point", lon: friend.lon, lat: friend.lat, label: friend.name });
-    setRouteOpen(true);
-    setSheet(null);
-  }, []);
+  const resolveMemberDisplayName = useCallback(
+    (memberId: string, fallbackName: string) =>
+      resolveDisplayName({ id: memberId, name: fallbackName }, session.creds?.code, friendAliases),
+    [session.creds?.code, friendAliases],
+  );
+
+  const handleRenameLocal = useCallback(
+    (memberId: string, nickname: string | null) => {
+      const key = aliasKey(session.creds?.code, memberId);
+      setFriendAliases((prev) => {
+        const next = { ...prev };
+        const cleaned = nickname ? sanitizeAlias(nickname) : "";
+        if (cleaned) {
+          next[key] = cleaned;
+        } else {
+          delete next[key];
+          delete next[memberId];
+        }
+        saveFriendAliases(next);
+        return next;
+      });
+    },
+    [session.creds?.code],
+  );
+
+  const handleRouteToFriend = useCallback(
+    (friend: SessionMember) => {
+      if (friend.lon == null || friend.lat == null) return;
+      const label = resolveMemberDisplayName(friend.id, friend.name);
+      setRouteStart({ kind: "gps", label: "Ma position GPS" });
+      setRouteEnd({ kind: "point", lon: friend.lon, lat: friend.lat, label });
+      setRouteOpen(true);
+      setSheet(null);
+    },
+    [resolveMemberDisplayName],
+  );
+
+  const handlePingFriend = useCallback(
+    async (friend: SessionMember, message: string) => {
+      const cleaned = message.trim();
+      if (!cleaned) return false;
+      const display = resolveMemberDisplayName(friend.id, friend.name);
+      const firstName = display.split(/\s+/)[0] || display;
+      const pingLabel = `@${firstName} · ${cleaned}`.slice(0, 80);
+      const [pingOk, msgOk] = await Promise.all([
+        session.sendPing({ kind: "meet", label: pingLabel }),
+        session.sendMessage(`@${firstName} · ${cleaned}`),
+      ]);
+      return Boolean(pingOk || msgOk);
+    },
+    [resolveMemberDisplayName, session],
+  );
 
   const handleProposeMeetup = useCallback(
     async (friend: SessionMember, spot: MeetupRecommendation) => {
-      const firstName = friend.name.trim().split(/\s+/)[0] || friend.name;
+      const display = resolveMemberDisplayName(friend.id, friend.name);
+      const firstName = display.trim().split(/\s+/)[0] || display;
       const kind: QuickPingKind = spot.kind === "food" ? "resto" : "meet";
       await Promise.all([
         session.sendPing({
@@ -600,7 +665,7 @@ export function SkiApp() {
       setRouteOpen(true);
       setSheet(null);
     },
-    [session],
+    [resolveMemberDisplayName, session],
   );
 
   const handleMapTap = useCallback(
@@ -670,7 +735,8 @@ export function SkiApp() {
         const rel = formatRelativeTime(m.lastFixAt, nowMs);
         return {
           id: m.id,
-          name: m.name,
+          name: resolveMemberDisplayName(m.id, m.name),
+          avatar: m.avatar ?? null,
           colorIndex: m.colorIndex,
           lon: m.lon!,
           lat: m.lat!,
@@ -678,7 +744,7 @@ export function SkiApp() {
           agoLabel: rel.stale ? rel.text : undefined,
         };
       });
-  }, [session.members, session.creds?.memberId, nowMs]);
+  }, [session.members, session.creds?.memberId, nowMs, resolveMemberDisplayName]);
 
   // Active pings from last 30 minutes for map display
   const activeMapPings = useMemo(() => {
@@ -702,28 +768,50 @@ export function SkiApp() {
       ? `var(${SKIER_VAR[session.creds.colorIndex % SKIER_VAR.length]})`
       : "#0ea5e9";
 
-  const handleCreateSession = async (name: string) => {
+  const handleCreateSession = async (name: string, avatar?: AvatarId | null) => {
     try {
       localStorage.setItem(NAME_STORAGE_KEY, name);
       setSavedName(name);
     } catch {
       // ignore
     }
-    const created = await session.create(name);
+    const nextAvatar = avatar ?? null;
+    setSavedAvatar(nextAvatar);
+    saveSavedAvatar(nextAvatar);
+    const created = await session.create(name, nextAvatar);
     if (created && !gpsEnabled) setGpsEnabled(true);
     return created;
   };
 
-  const handleJoinSession = async (code: string, name: string) => {
+  const handleJoinSession = async (code: string, name: string, avatar?: AvatarId | null) => {
     try {
       localStorage.setItem(NAME_STORAGE_KEY, name);
       setSavedName(name);
     } catch {
       // ignore
     }
-    const joined = await session.join(code, name);
+    const nextAvatar = avatar ?? null;
+    setSavedAvatar(nextAvatar);
+    saveSavedAvatar(nextAvatar);
+    const joined = await session.join(code, name, nextAvatar);
     if (joined && !gpsEnabled) setGpsEnabled(true);
     return joined;
+  };
+
+  const handleUpdateProfile = async (input: { name?: string; avatar?: AvatarId | null }) => {
+    const res = await session.updateProfile(input);
+    if (res) {
+      try {
+        localStorage.setItem(NAME_STORAGE_KEY, res.name);
+        setSavedName(res.name);
+      } catch {
+        // ignore
+      }
+      const nextAv = (res.avatar as AvatarId | null) ?? null;
+      setSavedAvatar(nextAv);
+      saveSavedAvatar(nextAv);
+    }
+    return res;
   };
 
   const locateMember = (m: SessionMember) => {
@@ -940,7 +1028,7 @@ export function SkiApp() {
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-bold">
                 {QUICK_PINGS.find((q) => q.kind === pingToast.kind)?.emoji ?? "📍"}{" "}
-                {pingToast.memberName} · {pingToast.label}
+                {resolveMemberDisplayName(pingToast.memberId, pingToast.memberName)} · {pingToast.label}
               </p>
               {pingToast.segName && (
                 <p className="truncate text-[11px] text-slate-300">Près de {pingToast.segName}</p>
@@ -1022,15 +1110,21 @@ export function SkiApp() {
         {sheet?.kind === "friend" && (() => {
           const friend = session.members.find((m) => m.id === sheet.memberId);
           if (!friend) return null;
+          const resolvedName = resolveMemberDisplayName(friend.id, friend.name);
+          const hasAlias = resolvedName !== friend.name;
           return (
             <FriendActionSheet
               friend={friend}
+              displayName={resolvedName}
+              hasLocalAlias={hasAlias}
               userPos={userOrigin}
               gpsActive={gpsEnabled && Boolean(meFix)}
               skierLevel={skierLevel}
               onChangeLevel={setSkierLevel}
               onRouteToFriend={handleRouteToFriend}
               onProposeMeetup={handleProposeMeetup}
+              onPingFriend={handlePingFriend}
+              onRenameLocal={handleRenameLocal}
               onLocateFriend={locateMember}
               onInspectFeature={selectCatalogItem}
               onClose={() => setSheet(null)}
@@ -1039,9 +1133,15 @@ export function SkiApp() {
         })()}
 
         {sheet?.kind === "domain" && (
-          <div className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md">
-            <div className="shrink-0 px-4 pt-3 pb-2">
-              <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
+          <div
+            style={domainSheetDrag.dragStyle}
+            className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+          >
+            <div
+              {...domainSheetDrag.dragHandlers}
+              className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+            >
+              <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="font-display text-xl font-bold text-slate-950">
@@ -1157,10 +1257,13 @@ export function SkiApp() {
             unreadChat={session.unreadChat}
             initialJoinCode={initialJoinCode}
             defaultName={savedName}
+            defaultAvatar={savedAvatar}
             gpsActive={gpsEnabled}
+            resolveName={resolveMemberDisplayName}
             onEnableGps={() => setGpsEnabled(true)}
             onCreate={handleCreateSession}
             onJoin={handleJoinSession}
+            onUpdateProfile={handleUpdateProfile}
             onLeave={session.leave}
             onKick={session.kick}
             onSendPing={(kind, label) => session.sendPing({ kind, label })}
@@ -1174,9 +1277,16 @@ export function SkiApp() {
         )}
 
         {sheet?.kind === "outing" && (
-          <div className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 px-4 pt-3 pb-5 text-slate-900 shadow-2xl backdrop-blur-md">
-            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
-            <div className="flex items-center justify-between">
+          <div
+            style={outingSheetDrag.dragStyle}
+            className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+          >
+            <div
+              {...outingSheetDrag.dragHandlers}
+              className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+            >
+              <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
+              <div className="flex items-center justify-between">
               <div>
                 <h2 className="font-display text-xl font-bold text-slate-950">Ma sortie ski</h2>
                 <p className="text-xs text-slate-500">
@@ -1193,7 +1303,9 @@ export function SkiApp() {
               </button>
             </div>
 
-            <div className="mt-3.5 space-y-3 overflow-y-auto">
+            </div>
+
+            <div className="mt-1.5 space-y-3 overflow-y-auto px-4 pb-5">
               {/* Recorder Stats */}
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-2xl bg-slate-50 p-3">
