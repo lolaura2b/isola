@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Beer,
-  Bell,
   CableCar,
   Check,
   Clock,
   Coffee,
   Compass,
+  Lock,
   MapPin,
+  MessageCircle,
   Mountain,
   Navigation,
   Pencil,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { AvatarFace } from "@/components/avatar-face";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import { formatDuration } from "@/lib/geo";
 import { findMidpointMeetups, type MeetupRecommendation } from "@/lib/meetup";
@@ -29,7 +31,11 @@ import {
   type SkierLocation,
 } from "@/lib/friend-status";
 import type { CatalogItem, Difficulty, SkierLevel } from "@/lib/network";
-import { formatRelativeTime, type SessionMember } from "@/lib/sessions-types";
+import {
+  formatRelativeTime,
+  type SessionMember,
+  type SessionMessage,
+} from "@/lib/sessions-types";
 import { SKIER_BG } from "@/lib/ski";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 
@@ -39,7 +45,7 @@ const LEVEL_SHORT: { id: SkierLevel; label: string }[] = [
   { id: "easy", label: "Vertes & Bleues" },
 ];
 
-const FRIEND_PING_CHIPS = [
+const QUICK_DM_CHIPS = [
   "On se rejoint ?",
   "Je t'attends en bas",
   "Pause resto ?",
@@ -96,31 +102,39 @@ function StatTile({ label, value, hint }: { label: string; value: string; hint?:
 
 export function FriendActionSheet({
   friend,
+  meId,
   displayName,
   hasLocalAlias,
   userPos,
   gpsActive,
   skierLevel,
+  privateMessages = [],
   onChangeLevel,
   onRouteToFriend,
   onProposeMeetup,
-  onPingFriend,
+  onSendPrivateMessage,
   onRenameLocal,
   onLocateFriend,
   onInspectFeature,
   onClose,
 }: {
   friend: SessionMember;
+  meId?: string;
   /** Resolved display name (local nickname if set, else friend.name). */
   displayName?: string;
   hasLocalAlias?: boolean;
   userPos: { lon: number; lat: number };
   gpsActive: boolean;
   skierLevel: SkierLevel;
+  privateMessages?: SessionMessage[];
   onChangeLevel: (level: SkierLevel) => void;
   onRouteToFriend: (friend: SessionMember) => void;
   onProposeMeetup: (friend: SessionMember, spot: MeetupRecommendation) => Promise<void>;
-  onPingFriend?: (friend: SessionMember, message: string) => Promise<boolean>;
+  onSendPrivateMessage?: (
+    friend: SessionMember,
+    message: string,
+    pinOnMap: boolean,
+  ) => Promise<boolean>;
   onRenameLocal?: (memberId: string, nickname: string | null) => void;
   onLocateFriend: (friend: SessionMember) => void;
   /** Opens the piste / lift / resto the friend is currently on. */
@@ -131,13 +145,13 @@ export function FriendActionSheet({
   const [expanded, setExpanded] = useState(false);
   const [showMeetups, setShowMeetups] = useState(false);
   const [sendingSpotId, setSendingSpotId] = useState<string | null>(null);
-  const [showPingBox, setShowPingBox] = useState(false);
-  const [pingMsg, setPingMsg] = useState("");
-  const [sendingPing, setSendingPing] = useState(false);
-  const [pingSentFeedback, setPingSentFeedback] = useState(false);
+  const [dmText, setDmText] = useState("");
+  const [pinOnMap, setPinOnMap] = useState(false);
+  const [sendingDm, setSendingDm] = useState(false);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState(effectiveName);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const dmEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setAliasDraft(effectiveName);
@@ -147,6 +161,10 @@ export function FriendActionSheet({
     const t = window.setInterval(() => setNowMs(Date.now()), 5000);
     return () => window.clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    dmEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [privateMessages.length, friend.id]);
 
   const { dragStyle, dragHandlers } = useSheetDrag({
     isExpanded: expanded,
@@ -196,20 +214,18 @@ export function FriendActionSheet({
     setEditingAlias(false);
   };
 
-  const handleSendCustomPing = async (rawText: string) => {
+  const handleSendDm = async (rawText: string) => {
     const cleaned = rawText.trim();
-    if (!cleaned || !onPingFriend || sendingPing) return;
-    setSendingPing(true);
+    if (!cleaned || !onSendPrivateMessage || sendingDm) return;
+    setSendingDm(true);
     try {
-      const ok = await onPingFriend(friend, cleaned);
+      const ok = await onSendPrivateMessage(friend, cleaned, pinOnMap);
       if (ok) {
-        setPingMsg("");
-        setShowPingBox(false);
-        setPingSentFeedback(true);
-        window.setTimeout(() => setPingSentFeedback(false), 2600);
+        setDmText("");
+        setPinOnMap(false);
       }
     } finally {
-      setSendingPing(false);
+      setSendingDm(false);
     }
   };
 
@@ -217,7 +233,7 @@ export function FriendActionSheet({
     <div
       style={dragStyle}
       className={`pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${
-        expanded ? "max-h-[84dvh]" : "max-h-[68dvh]"
+        expanded ? "max-h-[86dvh]" : "max-h-[72dvh]"
       }`}
     >
       {/* Draggable Handle + Header */}
@@ -230,11 +246,15 @@ export function FriendActionSheet({
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span
-              className={`relative flex size-12 shrink-0 items-center justify-center rounded-2xl text-white shadow-sm ring-2 ring-white ${
-                SKIER_BG[friend.colorIndex % SKIER_BG.length]
-              } ${glyph.isEmoji ? "text-2xl" : "text-lg font-extrabold"}`}
+              className={`relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-white shadow-sm ring-2 ring-white ${
+                glyph.avatarId ? "bg-white" : SKIER_BG[friend.colorIndex % SKIER_BG.length]
+              } text-lg font-extrabold`}
             >
-              {glyph.text}
+              {glyph.avatarId ? (
+                <AvatarFace id={glyph.avatarId} size={48} className="rounded-2xl" />
+              ) : (
+                glyph.text
+              )}
               {!rel.stale && friend.gpsActive && (
                 <span className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-white bg-emerald-500" />
               )}
@@ -398,7 +418,14 @@ export function FriendActionSheet({
                 value={formatAltitude(location.ele)}
                 hint={location.eleSource === "domain" ? "carte" : undefined}
               />
-              <StatTile label="Vitesse" value={formatFriendSpeed(friend.speed)} />
+              <StatTile
+                label="Vitesse"
+                value={formatFriendSpeed(friend.speed, {
+                  accuracy: friend.accuracy,
+                  lastFixAt: friend.lastFixAt,
+                  nowMs,
+                })}
+              />
               <StatTile label="Distance" value={formatFriendDistance(distanceM)} />
               <StatTile label="Mis à jour" value={formatFreshness(friend.lastFixAt, nowMs)} />
             </div>
@@ -407,11 +434,11 @@ export function FriendActionSheet({
 
         {/* Primary Actions */}
         {hasPos ? (
-          <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="mt-2.5 grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => onRouteToFriend(friend)}
-              className="flex items-center justify-center gap-1.5 rounded-2xl bg-[#0b1f3a] px-3 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98]"
+              className="flex items-center justify-center gap-1.5 rounded-2xl bg-[#0b1f3a] px-3 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-[0.98]"
             >
               <Navigation className="size-4 text-[#38bdf8]" />
               Aller vers {firstName}
@@ -425,7 +452,7 @@ export function FriendActionSheet({
                   return next;
                 });
               }}
-              className={`flex items-center justify-center gap-1.5 rounded-2xl px-3 py-3 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
+              className={`flex items-center justify-center gap-1.5 rounded-2xl px-3 py-2.5 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
                 showMeetups
                   ? "bg-[#0ea5e9] text-white"
                   : "border border-[#bae6fd] bg-[#e0f2fe] text-[#0369a1]"
@@ -441,141 +468,157 @@ export function FriendActionSheet({
           </p>
         )}
 
-        {/* Ping friend with a custom message */}
-        {onPingFriend && (
-          <div className="mt-2.5">
-            {!showPingBox ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPingBox(true);
-                    setExpanded(true);
-                  }}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[#ffd8c7] bg-[#fff5f0] px-3 py-2.5 text-xs font-bold text-[#c2410c] transition hover:bg-[#ffebe0] active:scale-[0.98]"
-                >
-                  <Bell className="size-3.5 text-[#ff5a1f]" />
-                  Pinger {firstName} avec un message
-                </button>
-                {pingSentFeedback && (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
-                    <Check className="size-3" />
-                    Ping envoyé !
-                  </span>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-[#ffd8c7] bg-[#fff8f5] p-2.5">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#c2410c]">
-                    <Bell className="size-3.5 text-[#ff5a1f]" />
-                    Pinger {firstName}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowPingBox(false)}
-                    aria-label="Fermer le message"
-                    className="rounded-full p-1 text-[#64748b] hover:bg-white"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                </div>
-
-                <div className="mb-2 flex flex-wrap gap-1.5">
-                  {FRIEND_PING_CHIPS.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      disabled={sendingPing}
-                      onClick={() => void handleSendCustomPing(chip)}
-                      className="rounded-full border border-[#ffd8c7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#9a3412] transition hover:border-[#ff5a1f] active:scale-95 disabled:opacity-50"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSendCustomPing(pingMsg);
-                  }}
-                  className="flex gap-1.5"
-                >
-                  <input
-                    type="text"
-                    value={pingMsg}
-                    onChange={(e) => setPingMsg(e.target.value)}
-                    maxLength={120}
-                    placeholder="Ex. On se rejoint en bas ?"
-                    className="min-w-0 flex-1 rounded-xl border border-[#e2ecf6] bg-white px-3 py-2 text-xs font-medium text-[#0b1f3a] outline-none focus:border-[#ff5a1f]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={sendingPing || !pingMsg.trim()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#ff5a1f] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#ea4e14] active:scale-95 disabled:opacity-45"
-                  >
-                    <Send className="size-3.5" />
-                    Envoyer
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Midpoint Meetup Recommendations */}
-        {showMeetups && hasPos && (
-          <div className="mt-3 rounded-2xl border border-[#e2ecf6] bg-[#f4f8fc]/80 p-3">
+        {/* Private 1-to-1 Chat with this friend */}
+        {onSendPrivateMessage && (
+          <div className="mt-3 rounded-2xl border border-[#d9e5f2] bg-[#f8fbff] p-2.5">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]">
-                <Compass className="size-3.5 text-[#0ea5e9]" />
-                <span>Rendez-vous à mi-chemin</span>
-              </div>
-              {!gpsActive && (
-                <span className="rounded-full bg-[#fff1eb] px-2 py-0.5 text-[10px] font-semibold text-[#c2410c]">
-                  Depuis Front de Neige (GPS off)
-                </span>
-              )}
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]">
+                <MessageCircle className="size-3.5 text-[#0ea5e9]" />
+                Chat privé avec {firstName}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#64748b] ring-1 ring-[#e2ecf6]">
+                <Lock className="size-2.5" />
+                Entre vous deux
+              </span>
             </div>
 
-            {/* Quick Level Selector */}
-            <div className="mb-2.5 flex gap-1">
-              {LEVEL_SHORT.map((opt) => (
+            {/* Private message thread */}
+            <div className="max-h-[170px] min-h-[76px] space-y-1.5 overflow-y-auto rounded-xl border border-[#e2ecf6] bg-white p-2.5">
+              {privateMessages.length === 0 ? (
+                <p className="py-4 text-center text-xs text-[#94a3b8]">
+                  Démarre une discussion privée avec {firstName}
+                </p>
+              ) : (
+                privateMessages.map((msg) => {
+                  const isMe = msg.memberId === meId;
+                  const timeStr = new Date(msg.createdAt).toLocaleTimeString("fr-FR", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}
+                    >
+                      <span className="mb-0.5 px-1 text-[9.5px] font-medium text-[#94a3b8]">
+                        {isMe ? "Toi" : firstName} · {timeStr}
+                      </span>
+                      <div
+                        className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-xs leading-snug ${
+                          isMe
+                            ? "rounded-br-sm bg-[#0b1f3a] text-white"
+                            : "rounded-bl-sm border border-[#e2ecf6] bg-[#f4f8fc] text-[#0b1f3a]"
+                        }`}
+                      >
+                        {msg.body}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={dmEndRef} />
+            </div>
+
+            {/* Quick 1-tap chips */}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUICK_DM_CHIPS.map((chip) => (
                 <button
-                  key={opt.id}
+                  key={chip}
                   type="button"
-                  onClick={() => onChangeLevel(opt.id)}
-                  className={`flex-1 rounded-xl px-2 py-1 text-[11px] font-bold transition ${
-                    skierLevel === opt.id
-                      ? "bg-[#0b1f3a] text-white"
-                      : "border border-[#d9e5f2] bg-white text-[#475b74]"
-                  }`}
+                  disabled={sendingDm}
+                  onClick={() => void handleSendDm(chip)}
+                  className="rounded-full border border-[#d9e5f2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0b1f3a] transition hover:border-[#0ea5e9] hover:text-[#0369a1] active:scale-95 disabled:opacity-50"
                 >
-                  {opt.label}
+                  {chip}
                 </button>
               ))}
             </div>
 
+            {/* Input + Send */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSendDm(dmText);
+              }}
+              className="mt-2 flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={dmText}
+                onFocus={() => setExpanded(true)}
+                onChange={(e) => setDmText(e.target.value)}
+                maxLength={400}
+                placeholder={`Écrire à ${firstName}…`}
+                className="min-w-0 flex-1 rounded-xl border border-[#d9e5f2] bg-white px-3 py-2 text-xs text-[#0b1f3a] placeholder:text-[#94a3b8] outline-none focus:border-[#0ea5e9]"
+              />
+              <button
+                type="submit"
+                disabled={sendingDm || !dmText.trim()}
+                aria-label="Envoyer le message privé"
+                className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#0ea5e9] text-white shadow-xs active:scale-95 disabled:opacity-45"
+              >
+                <Send className="size-3.5" />
+              </button>
+            </form>
+
+            {/* Optional pin checkbox — UNCHECKED by default */}
+            <label className="mt-2 flex cursor-pointer items-center gap-2 select-none text-[11px] font-medium text-[#475b74]">
+              <input
+                type="checkbox"
+                checked={pinOnMap}
+                onChange={(e) => setPinOnMap(e.target.checked)}
+                className="size-3.5 rounded border-[#cbd9e8] accent-[#0ea5e9]"
+              />
+              <span>📍 Épingler ma position sur la carte</span>
+            </label>
+          </div>
+        )}
+
+        {/* Midpoint Meetup Proposals */}
+        {showMeetups && hasPos && (
+          <div className="mt-3 space-y-2.5 border-t border-[#e2ecf6] pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Compass className="size-3.5 text-[#0369a1]" />
+                <span className="text-[11px] font-bold tracking-wider text-[#475b74] uppercase">
+                  Meilleurs points de rencontre
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {LEVEL_SHORT.map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => onChangeLevel(lvl.id)}
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+                      skierLevel === lvl.id
+                        ? "bg-[#0b1f3a] text-white"
+                        : "bg-[#f4f8fc] text-[#64748b]"
+                    }`}
+                  >
+                    {lvl.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {meetups.length === 0 ? (
-              <p className="rounded-xl bg-white px-3 py-2.5 text-xs text-[#64748b]">
-                Aucun point de rencontre accessible avec ce niveau de pistes. Essaie « Tous niveaux ».
+              <p className="rounded-xl bg-[#f4f8fc] px-3 py-2.5 text-xs text-[#64748b]">
+                Aucun point de rencontre trouvé pour ce niveau de piste.
               </p>
             ) : (
               <div className="space-y-2">
                 {meetups.map((spot, idx) => (
                   <div
                     key={spot.id}
-                    className="rounded-2xl border border-[#d9e5f2] bg-white p-2.5 shadow-xs"
+                    className="rounded-2xl border border-[#d9e5f2] bg-[#f8fbff] p-3"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          {idx === 0 && (
-                            <span className="rounded-full bg-[#e0f2fe] px-2 py-0.5 text-[10px] font-bold text-[#0369a1]">
-                              Meilleur choix
-                            </span>
-                          )}
+                          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[#0b1f3a] text-[10px] font-bold text-white">
+                            {idx + 1}
+                          </span>
                           <span className="truncate text-sm font-bold text-[#0b1f3a]">
                             {spot.name}
                           </span>

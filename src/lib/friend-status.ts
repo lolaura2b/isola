@@ -339,9 +339,77 @@ export function formatAltitude(ele: number | null | undefined): string {
     .replace(/[\u202f\u00a0]/g, " ")} m`;
 }
 
-/** Speed tile: "28 km/h", "À l'arrêt" (< 1 km/h) or "—" when unknown. Input is m/s. */
-export function formatFriendSpeed(speedMps: number | null | undefined): string {
-  if (speedMps == null || !Number.isFinite(speedMps) || speedMps < 0) return "—";
+/** Maximum plausible recreational ski speed: 130 km/h (36.1 m/s). Anything above is a GPS spike. */
+export const MAX_PLAUSIBLE_SKI_SPEED_MPS = 36.1;
+
+/**
+ * Sanitizes a raw GPS speed sample (m/s) against indoor/network accuracy drift and GPS spikes.
+ * Ignores noisy speed when accuracy > 25m, speed < 0.8 m/s (~2.9 km/h), or speed > 36.1 m/s (130 km/h).
+ */
+export function sanitizeGpsSpeed(
+  rawSpeedMps: number | null | undefined,
+  accuracyMeters: number | null | undefined,
+): number {
+  if (accuracyMeters != null && Number.isFinite(accuracyMeters) && accuracyMeters > 25) {
+    return 0;
+  }
+  if (
+    rawSpeedMps == null ||
+    !Number.isFinite(rawSpeedMps) ||
+    rawSpeedMps < 0.8 ||
+    rawSpeedMps > MAX_PLAUSIBLE_SKI_SPEED_MPS
+  ) {
+    return 0;
+  }
+  return rawSpeedMps;
+}
+
+/**
+ * Validates an outing GPS sample before updating maxSpeed, distance, or vertical stats.
+ * Rejects teleport jumps (> 130 km/h direct or implied), poor accuracy (> 25m), or dt < 1s.
+ */
+export function isValidOutingSample(sample: {
+  dtMs: number;
+  distM: number;
+  speedMps: number;
+  accuracy?: number | null;
+}): boolean {
+  if (!Number.isFinite(sample.dtMs) || sample.dtMs < 1000) return false;
+  if (sample.accuracy != null && Number.isFinite(sample.accuracy) && sample.accuracy > 25) {
+    return false;
+  }
+  if (!Number.isFinite(sample.speedMps) || sample.speedMps < 0 || sample.speedMps > MAX_PLAUSIBLE_SKI_SPEED_MPS) {
+    return false;
+  }
+  const impliedSpeedMps = sample.distM / (sample.dtMs / 1000);
+  if (!Number.isFinite(impliedSpeedMps) || impliedSpeedMps > MAX_PLAUSIBLE_SKI_SPEED_MPS) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Speed tile: "28 km/h", "À l'arrêt" (< 1 km/h, poor indoor accuracy > 30m, or stale fix > 20s)
+ * or "—" when unknown. Input is m/s.
+ */
+export function formatFriendSpeed(
+  speedMps: number | null | undefined,
+  opts?: {
+    accuracy?: number | null;
+    lastFixAt?: string | null;
+    nowMs?: number;
+  },
+): string {
+  if (opts?.accuracy != null && Number.isFinite(opts.accuracy) && opts.accuracy > 30) {
+    return "À l'arrêt";
+  }
+  if (opts?.lastFixAt && opts.nowMs != null) {
+    const fixTs = new Date(opts.lastFixAt).getTime();
+    if (Number.isFinite(fixTs) && opts.nowMs - fixTs > 20_000) {
+      return "À l'arrêt";
+    }
+  }
+  if (speedMps == null || !Number.isFinite(speedMps) || speedMps < 0 || speedMps > MAX_PLAUSIBLE_SKI_SPEED_MPS) return "—";
   const kmh = speedMps * 3.6;
   if (kmh < 1) return "À l'arrêt";
   return `${Math.round(kmh)} km/h`;

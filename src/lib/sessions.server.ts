@@ -109,6 +109,7 @@ type MessageRow = {
   member_id: string;
   member_name: string;
   color_index: number;
+  recipient_id?: string | null;
   body: string;
   created_at: string | Date;
 };
@@ -160,9 +161,15 @@ function mapMessage(row: MessageRow): SessionMessage {
     memberId: row.member_id,
     memberName: row.member_name,
     colorIndex: Number(row.color_index) || 0,
+    recipientId: row.recipient_id ?? null,
     body: row.body,
     createdAt: isoString(row.created_at),
   };
+}
+
+function isMissingRecipientColumnError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  return e?.code === "42703" || Boolean(e?.message && e.message.includes("recipient_id"));
 }
 
 async function pruneExpiredSessions(sql: Sql) {
@@ -357,6 +364,28 @@ export async function syncSession(
     `;
   }
 
+  const loadMessages = async (): Promise<MessageRow[]> => {
+    try {
+      return await sql<MessageRow>`
+        SELECT id, member_id, member_name, color_index, recipient_id, body, created_at
+        FROM ski_messages
+        WHERE session_code = ${session.code}
+          AND (recipient_id IS NULL OR member_id = ${member.id} OR recipient_id = ${member.id})
+        ORDER BY created_at DESC
+        LIMIT 80
+      `;
+    } catch (err) {
+      if (!isMissingRecipientColumnError(err)) throw err;
+      return await sql<MessageRow>`
+        SELECT id, member_id, member_name, color_index, body, created_at
+        FROM ski_messages
+        WHERE session_code = ${session.code}
+        ORDER BY created_at DESC
+        LIMIT 60
+      `;
+    }
+  };
+
   const [members, pings, messages] = await Promise.all([
     sql<MemberRow>`
       SELECT * FROM ski_members
@@ -367,16 +396,11 @@ export async function syncSession(
       SELECT id, member_id, member_name, color_index, kind, label, lon, lat, seg_name, created_at
       FROM ski_pings
       WHERE session_code = ${session.code}
+        AND created_at > NOW() - INTERVAL '30 minutes'
       ORDER BY created_at DESC
       LIMIT 25
     `,
-    sql<MessageRow>`
-      SELECT id, member_id, member_name, color_index, body, created_at
-      FROM ski_messages
-      WHERE session_code = ${session.code}
-      ORDER BY created_at DESC
-      LIMIT 60
-    `,
+    loadMessages(),
   ]);
 
   return {
@@ -429,6 +453,45 @@ export async function sendPing(
   return mapPing(rows[0]);
 }
 
+export async function deletePing(
+  sql: Sql,
+  input: {
+    code: string;
+    memberId: string;
+    token: string;
+    pingId: string;
+  },
+): Promise<{ ok: true; deletedId: string }> {
+  const session = await requireActiveSession(sql, input.code);
+  const member = await requireAuthMember(sql, session.code, input.memberId, input.token);
+  const pingId = input.pingId.trim();
+  if (!pingId) {
+    throw new SessionError(400, "INVALID_PING", "Épingle introuvable.");
+  }
+
+  const rows = await sql<{ id: string; member_id: string }>`
+    SELECT id, member_id
+    FROM ski_pings
+    WHERE id = ${pingId} AND session_code = ${session.code}
+  `;
+  if (rows.length === 0) {
+    return { ok: true, deletedId: pingId };
+  }
+  if (rows[0].member_id !== member.id && member.role !== "admin") {
+    throw new SessionError(
+      403,
+      "FORBIDDEN",
+      "Seul l'auteur ou l'organisateur peut supprimer cette épingle.",
+    );
+  }
+
+  await sql`
+    DELETE FROM ski_pings
+    WHERE id = ${pingId} AND session_code = ${session.code}
+  `;
+  return { ok: true, deletedId: pingId };
+}
+
 export async function sendMessage(
   sql: Sql,
   input: {
@@ -436,6 +499,7 @@ export async function sendMessage(
     memberId: string;
     token: string;
     body: string;
+    recipientId?: string | null;
   },
 ): Promise<SessionMessage> {
   const session = await requireActiveSession(sql, input.code);
@@ -446,13 +510,39 @@ export async function sendMessage(
     throw new SessionError(400, "EMPTY_MESSAGE", "Le message est vide.");
   }
 
+  const rawRecipient = typeof input.recipientId === "string" ? input.recipientId.trim() : "";
+  let recipientId: string | null = null;
+  if (rawRecipient) {
+    if (rawRecipient === member.id) {
+      throw new SessionError(400, "INVALID_RECIPIENT", "Impossible de t'envoyer un message privé.");
+    }
+    const target = await sql<{ id: string }>`
+      SELECT id FROM ski_members
+      WHERE id = ${rawRecipient} AND session_code = ${session.code} AND kicked = FALSE
+    `;
+    if (target.length === 0) {
+      throw new SessionError(404, "RECIPIENT_NOT_FOUND", "Ce skieur n'est plus dans le groupe.");
+    }
+    recipientId = rawRecipient;
+  }
+
   const id = randomId("msg");
-  const rows = await sql<MessageRow>`
-    INSERT INTO ski_messages (id, session_code, member_id, member_name, color_index, body)
-    VALUES (${id}, ${session.code}, ${member.id}, ${member.name}, ${member.color_index}, ${body})
-    RETURNING id, member_id, member_name, color_index, body, created_at
-  `;
-  return mapMessage(rows[0]);
+  try {
+    const rows = await sql<MessageRow>`
+      INSERT INTO ski_messages (id, session_code, member_id, member_name, color_index, recipient_id, body)
+      VALUES (${id}, ${session.code}, ${member.id}, ${member.name}, ${member.color_index}, ${recipientId}, ${body})
+      RETURNING id, member_id, member_name, color_index, recipient_id, body, created_at
+    `;
+    return mapMessage(rows[0]);
+  } catch (err) {
+    if (!isMissingRecipientColumnError(err) || recipientId != null) throw err;
+    const rows = await sql<MessageRow>`
+      INSERT INTO ski_messages (id, session_code, member_id, member_name, color_index, body)
+      VALUES (${id}, ${session.code}, ${member.id}, ${member.name}, ${member.color_index}, ${body})
+      RETURNING id, member_id, member_name, color_index, body, created_at
+    `;
+    return mapMessage(rows[0]);
+  }
 }
 
 export async function updateMemberProfile(
@@ -633,12 +723,23 @@ export async function handleSessionsRequest(request: Request, getSqlFn: () => Pr
         });
         return json(res, 201);
       }
+      case "delete_ping": {
+        const res = await deletePing(sql, {
+          code: String(payload.code ?? ""),
+          memberId: String(payload.memberId ?? ""),
+          token: String(payload.token ?? ""),
+          pingId: String(payload.pingId ?? ""),
+        });
+        return json(res);
+      }
       case "message": {
         const res = await sendMessage(sql, {
           code: String(payload.code ?? ""),
           memberId: String(payload.memberId ?? ""),
           token: String(payload.token ?? ""),
           body: String(payload.body ?? ""),
+          recipientId:
+            typeof payload.recipientId === "string" ? payload.recipientId : null,
         });
         return json(res, 201);
       }
