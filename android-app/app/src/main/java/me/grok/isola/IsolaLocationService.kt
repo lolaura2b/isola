@@ -13,6 +13,8 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -21,24 +23,31 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 class IsolaLocationService : Service() {
 
     companion object {
         const val CHANNEL_ID = "isola_gps_tracking"
+        const val ALERT_CHANNEL_ID = "isola_alerts_v1"
         const val NOTIFICATION_ID = 2000
         const val ACTION_START = "me.grok.isola.action.START_TRACKING"
         const val ACTION_STOP = "me.grok.isola.action.STOP_TRACKING"
         const val ACTION_REFRESH_NOTIF = "me.grok.isola.action.REFRESH_NOTIF"
 
         private const val API_SESSIONS_URL = "https://isola.grok.me/api/sessions"
+        private const val MAX_PLAUSIBLE_SPEED_MPS = 36.1
+        private val ALERT_VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
 
         @Volatile
         var isRunning: Boolean = false
@@ -86,6 +95,21 @@ class IsolaLocationService : Service() {
     private var lastGpsFixMs: Long = 0L
     private var lastNotifUpdateMs: Long = 0L
 
+    // Indoor GPS speed drift guard state
+    @Volatile
+    private var lastAcceptedLoc: Location? = null
+    @Volatile
+    private var lastMovedAtMs: Long = 0L
+    @Volatile
+    private var lastCleanSpeedMps: Double = 0.0
+
+    // Background alert deduplication state
+    private val seenMessageIds = mutableSetOf<String>()
+    private val seenPingIds = mutableSetOf<String>()
+    private var alertsInitialized: Boolean = false
+    private var alertsSessionCode: String? = null
+    private val alertNotifCounter = AtomicInteger(3000)
+
     private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             lastGpsFixMs = System.currentTimeMillis()
@@ -112,7 +136,7 @@ class IsolaLocationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createNotificationChannels()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
     }
 
@@ -192,6 +216,11 @@ class IsolaLocationService : Service() {
             wakeLock = null
         } catch (_: Exception) {}
 
+        seenMessageIds.clear()
+        seenPingIds.clear()
+        alertsInitialized = false
+        alertsSessionCode = null
+
         stateCallback?.invoke(false)
     }
 
@@ -252,10 +281,46 @@ class IsolaLocationService : Service() {
     }
 
     private fun handleNewLocation(location: Location) {
+        val now = System.currentTimeMillis()
+        val prev = lastAcceptedLoc
+        val accMeters = if (location.hasAccuracy()) location.accuracy.toDouble() else 20.0
+        val moveThreshold = max(8.0, accMeters * 0.6)
+
+        var isTeleportSpike = false
+        if (prev == null) {
+            lastAcceptedLoc = location
+            // Don't mark as moving just from an initial fix
+        } else {
+            val dtSec = max(0.001, (location.time - prev.time) / 1000.0)
+            val dist = prev.distanceTo(location).toDouble()
+            val impliedSpeed = dist / dtSec
+            if (dtSec >= 1.0 && impliedSpeed > MAX_PLAUSIBLE_SPEED_MPS) {
+                // Reject impossible teleport spike (> 130 km/h)
+                isTeleportSpike = true
+            } else if (dtSec >= 1.0 && dist > moveThreshold) {
+                lastAcceptedLoc = location
+                lastMovedAtMs = now
+            }
+        }
+
+        // Only trust speed on high-accuracy GPS provider fixes (<= 25m); clamp < 0.8 m/s or > 130 km/h to 0
+        val trustedSpeed = if (
+            !isTeleportSpike &&
+            location.provider == LocationManager.GPS_PROVIDER &&
+            location.hasSpeed() &&
+            location.hasAccuracy() &&
+            location.accuracy <= 25f
+        ) {
+            val s = location.speed.toDouble()
+            if (s < 0.8 || s > MAX_PLAUSIBLE_SPEED_MPS) 0.0 else s
+        } else {
+            0.0
+        }
+        lastCleanSpeedMps = trustedSpeed
+
         lastLocation = location
         locationCallback?.invoke(location)
 
-        val now = System.currentTimeMillis()
         if (now - lastNotifUpdateMs > 8_000L) {
             lastNotifUpdateMs = now
             updateNotification()
@@ -268,20 +333,24 @@ class IsolaLocationService : Service() {
         syncExecutor = exec
         exec.scheduleWithFixedDelay({
             try {
-                // When app is in foreground, the WebView already syncs with segment matching.
-                // When screen is locked or app is in background, native service syncs directly!
+                // Runs every 5 seconds even when stationary so incoming messages & pings
+                // beep/vibrate promptly with screen locked!
                 if (!isAppInForeground) {
                     syncActiveSessionToServer()
                 }
             } catch (_: Exception) {
                 // Never crash background scheduler
             }
-        }, 2, 4, TimeUnit.SECONDS)
+        }, 2, 5, TimeUnit.SECONDS)
     }
 
     private fun syncActiveSessionToServer() {
         val session = SessionPrefs.getSession(this) ?: return
         val loc = lastLocation
+        val now = System.currentTimeMillis()
+
+        // If stationary (no real movement in > 12s), explicitly send speed = 0.0
+        val effectiveSpeed = if (now - lastMovedAtMs > 12_000L) 0.0 else lastCleanSpeedMps
 
         val payload = JSONObject().apply {
             put("action", "sync")
@@ -293,9 +362,17 @@ class IsolaLocationService : Service() {
                 val fix = JSONObject().apply {
                     put("lon", loc.longitude)
                     put("lat", loc.latitude)
-                    if (loc.hasSpeed()) put("speed", loc.speed.toDouble()) else put("speed", JSONObject.NULL)
-                    if (loc.hasBearing()) put("heading", loc.bearing.toDouble()) else put("heading", JSONObject.NULL)
-                    if (loc.hasAccuracy()) put("accuracy", loc.accuracy.toDouble()) else put("accuracy", JSONObject.NULL)
+                    put("speed", effectiveSpeed)
+                    if (loc.hasBearing() && effectiveSpeed > 0.0) {
+                        put("heading", loc.bearing.toDouble())
+                    } else {
+                        put("heading", JSONObject.NULL)
+                    }
+                    if (loc.hasAccuracy()) {
+                        put("accuracy", loc.accuracy.toDouble())
+                    } else {
+                        put("accuracy", JSONObject.NULL)
+                    }
                     put("segName", JSONObject.NULL)
                     put("segKind", JSONObject.NULL)
                 }
@@ -313,15 +390,24 @@ class IsolaLocationService : Service() {
                 readTimeout = 8000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "IsolaPisteAndroid/1.1")
+                setRequestProperty("User-Agent", "IsolaPisteAndroid/1.2")
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(payload.toString())
                 writer.flush()
             }
             val code = conn.responseCode
-            if (code == 401 || code == 404 || code == 410) {
+            if (code == 200) {
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                if (body.isNotBlank()) {
+                    processSyncAlerts(session, JSONObject(body))
+                }
+            } else if (code == 401 || code == 404 || code == 410) {
                 SessionPrefs.clearSession(this)
+                seenMessageIds.clear()
+                seenPingIds.clear()
+                alertsInitialized = false
+                alertsSessionCode = null
                 updateNotification()
             }
         } catch (_: Exception) {
@@ -331,9 +417,122 @@ class IsolaLocationService : Service() {
         }
     }
 
-    private fun createNotificationChannel() {
+    private fun processSyncAlerts(session: StoredSession, data: JSONObject) {
+        if (alertsSessionCode != session.code) {
+            seenMessageIds.clear()
+            seenPingIds.clear()
+            alertsInitialized = false
+            alertsSessionCode = session.code
+        }
+
+        val memberNames = mutableMapOf<String, String>()
+        val membersArr = data.optJSONArray("members")
+        if (membersArr != null) {
+            for (i in 0 until membersArr.length()) {
+                val m = membersArr.optJSONObject(i) ?: continue
+                val id = m.optString("id", "")
+                val name = m.optString("name", "")
+                if (id.isNotEmpty() && name.isNotEmpty()) {
+                    memberNames[id] = name
+                }
+            }
+        }
+
+        val messagesArr = data.optJSONArray("messages")
+        val pingsArr = data.optJSONArray("pings")
+
+        if (!alertsInitialized) {
+            // First sync after service start or session change: seed seen IDs without spamming old history
+            if (messagesArr != null) {
+                for (i in 0 until messagesArr.length()) {
+                    val id = messagesArr.optJSONObject(i)?.optString("id", "") ?: ""
+                    if (id.isNotEmpty()) seenMessageIds.add(id)
+                }
+            }
+            if (pingsArr != null) {
+                for (i in 0 until pingsArr.length()) {
+                    val id = pingsArr.optJSONObject(i)?.optString("id", "") ?: ""
+                    if (id.isNotEmpty()) seenPingIds.add(id)
+                }
+            }
+            alertsInitialized = true
+            return
+        }
+
+        if (messagesArr != null) {
+            for (i in 0 until messagesArr.length()) {
+                val msg = messagesArr.optJSONObject(i) ?: continue
+                val id = msg.optString("id", "")
+                if (id.isEmpty() || !seenMessageIds.add(id)) continue
+
+                val senderId = msg.optString("memberId", "")
+                if (senderId == session.memberId) continue
+
+                val senderName = memberNames[senderId]
+                    ?: msg.optString("memberName", "Skieur")
+                val body = msg.optString("body", "").trim()
+                if (body.isEmpty()) continue
+
+                val recipientId = if (msg.isNull("recipientId")) "" else msg.optString("recipientId", "")
+                if (recipientId == session.memberId) {
+                    fireAlertNotification("💬 $senderName (privé)", body)
+                } else if (recipientId.isEmpty()) {
+                    fireAlertNotification("💬 $senderName · Groupe", body)
+                }
+            }
+        }
+
+        if (pingsArr != null) {
+            for (i in 0 until pingsArr.length()) {
+                val ping = pingsArr.optJSONObject(i) ?: continue
+                val id = ping.optString("id", "")
+                if (id.isEmpty() || !seenPingIds.add(id)) continue
+
+                val senderId = ping.optString("memberId", "")
+                if (senderId == session.memberId) continue
+
+                val senderName = memberNames[senderId]
+                    ?: ping.optString("memberName", "Skieur")
+                val label = ping.optString("label", "Rejoins-moi ici").trim()
+                fireAlertNotification("📍 $senderName", label)
+            }
+        }
+    }
+
+    private fun fireAlertNotification(title: String, text: String) {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val notifId = alertNotifCounter.incrementAndGet()
+        val openPending = PendingIntent.getActivity(
+            this,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val alertNotif = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_isola)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(ALERT_VIBRATION_PATTERN)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+
+        manager.notify(notifId, alertNotif)
+    }
+
+    private fun createNotificationChannels() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+
+        val gpsChannel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notif_channel_name),
             NotificationManager.IMPORTANCE_LOW
@@ -344,7 +543,26 @@ class IsolaLocationService : Service() {
             enableVibration(false)
             setSound(null, null)
         }
-        manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(gpsChannel)
+
+        val alertSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val alertChannel = NotificationChannel(
+            ALERT_CHANNEL_ID,
+            "Messages et pings Isola",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Bip et vibration à la réception d'un message privé, d'un message de groupe ou d'un ping"
+            setShowBadge(true)
+            enableLights(true)
+            enableVibration(true)
+            vibrationPattern = ALERT_VIBRATION_PATTERN
+            setSound(alertSoundUri, audioAttrs)
+        }
+        manager.createNotificationChannel(alertChannel)
     }
 
     private fun buildNotification(): Notification {

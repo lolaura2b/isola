@@ -6,6 +6,7 @@ import { resort, type Difficulty, type Segment } from "@/lib/network";
 import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
 import { SKIER_VAR } from "@/lib/ski";
 import { endpointsOfSegments, type GeoBounds } from "@/lib/domain-helpers";
+import { AvatarFaceSvg } from "@/components/avatar-face";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import {
   applyButtonZoom,
@@ -33,6 +34,7 @@ export type BuddyDot = {
   lat: number;
   stale?: boolean;
   agoLabel?: string;
+  unreadDmCount?: number;
 };
 
 export type FocusRequest = {
@@ -333,9 +335,14 @@ export function PisteMap({
     return () => ro.disconnect();
   }, [computeFitAll]);
 
+  const lastHandledFocusIdRef = useRef<number | null>(null);
+
   // Handle smooth focus requests (search result, served piste, buddy, ping, route)
+  // Each focusRequest.id is applied at most once so viewport resizes never re-snap the camera.
   useEffect(() => {
     if (!focusRequest) return;
+    if (lastHandledFocusIdRef.current === focusRequest.id) return;
+    lastHandledFocusIdRef.current = focusRequest.id;
     const minS = Math.max(fitScale.current, 0.02) * 0.7;
     const maxS = Math.max(fitScale.current, 0.02) * 16;
     const bottomPad = focusRequest.bottomPad ?? 0;
@@ -1254,22 +1261,53 @@ export function PisteMap({
               <circle
                 cx={p.x}
                 cy={-p.y}
-                r={px(15)}
-                fill={color}
-                stroke="#ffffff"
+                r={px(15.5)}
+                fill={glyph.avatarId ? "#ffffff" : color}
+                stroke={glyph.avatarId ? color : "#ffffff"}
                 strokeWidth={px(3.2)}
               />
-              <text
-                x={p.x}
-                y={-p.y + px(glyph.isEmoji ? 5.6 : 4.8)}
-                textAnchor="middle"
-                fontSize={px(glyph.isEmoji ? 16 : 13.5)}
-                fontWeight={800}
-                fill="#ffffff"
-                style={{ pointerEvents: "none" }}
-              >
-                {glyph.text}
-              </text>
+              {glyph.avatarId ? (
+                <g
+                  transform={`translate(${p.x - px(14)}, ${-p.y - px(14)}) scale(${px(28) / 64})`}
+                  style={{ pointerEvents: "none" }}
+                >
+                  <AvatarFaceSvg id={glyph.avatarId} />
+                </g>
+              ) : (
+                <text
+                  x={p.x}
+                  y={-p.y + px(4.8)}
+                  textAnchor="middle"
+                  fontSize={px(13.5)}
+                  fontWeight={800}
+                  fill="#ffffff"
+                  style={{ pointerEvents: "none" }}
+                >
+                  {glyph.text}
+                </text>
+              )}
+              {b.unreadDmCount != null && b.unreadDmCount > 0 && (
+                <g style={{ pointerEvents: "none" }}>
+                  <circle
+                    cx={p.x + px(12)}
+                    cy={-p.y - px(12)}
+                    r={px(6.5)}
+                    fill="#dc2626"
+                    stroke="#ffffff"
+                    strokeWidth={px(1.8)}
+                  />
+                  <text
+                    x={p.x + px(12)}
+                    y={-p.y - px(9.5)}
+                    textAnchor="middle"
+                    fontSize={px(8)}
+                    fontWeight={800}
+                    fill="#ffffff"
+                  >
+                    {b.unreadDmCount > 9 ? "9+" : b.unreadDmCount}
+                  </text>
+                </g>
+              )}
               {/* High-contrast name pill */}
               <g style={{ pointerEvents: "none" }}>
                 <rect

@@ -2,6 +2,8 @@ export type SessionRole = "admin" | "member";
 
 export type QuickPingKind = "meet" | "resto" | "pause" | "lift" | "help";
 
+export const PING_TTL_MS = 30 * 60 * 1000;
+
 export type QuickPingPreset = {
   kind: QuickPingKind;
   emoji: string;
@@ -64,6 +66,7 @@ export type SessionMessage = {
   memberId: string;
   memberName: string;
   colorIndex: number;
+  recipientId?: string | null;
   body: string;
   createdAt: string;
 };
@@ -93,6 +96,12 @@ export type SessionSyncPayload = {
   pings: SessionPing[];
   messages: SessionMessage[];
 };
+
+export function isPingFresh(createdAt: string, nowMs: number = Date.now()): boolean {
+  const ts = new Date(createdAt).getTime();
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts <= PING_TTL_MS;
+}
 
 export function formatRelativeTime(iso: string | null, nowMs: number): { text: string; stale: boolean } {
   if (!iso) return { text: "Position en attente", stale: true };

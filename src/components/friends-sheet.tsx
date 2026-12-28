@@ -10,13 +10,14 @@ import {
   Radio,
   Send,
   Share2,
+  Trash2,
   UserMinus,
   Users,
   X,
 } from "lucide-react";
+import { AvatarFace } from "@/components/avatar-face";
 import { SKIER_AVATARS, skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
-import { formatKmh } from "@/lib/geo";
-import { formatAltitude, locateSkierOnDomain } from "@/lib/friend-status";
+import { formatAltitude, formatFriendSpeed, locateSkierOnDomain } from "@/lib/friend-status";
 import { generateQrSvgDataUrl } from "@/lib/qr";
 import {
   QUICK_PINGS,
@@ -53,7 +54,7 @@ function AvatarPicker({
                 : "border-slate-200 bg-white hover:border-slate-300"
             }`}
           >
-            <span className="text-xl leading-none">{av.emoji}</span>
+            <AvatarFace id={av.id} size={34} />
             <span className="mt-1 truncate text-[10px] font-semibold text-slate-700">
               {av.label}
             </span>
@@ -73,6 +74,7 @@ export function FriendsSheet({
   error,
   busy,
   unreadChat,
+  unreadByFriend = {},
   initialJoinCode,
   defaultName,
   defaultAvatar,
@@ -85,6 +87,7 @@ export function FriendsSheet({
   onLeave,
   onKick,
   onSendPing,
+  onDeletePing,
   onSendMessage,
   onLocateMember,
   onSelectFriend,
@@ -100,6 +103,7 @@ export function FriendsSheet({
   error: string | null;
   busy: boolean;
   unreadChat: number;
+  unreadByFriend?: Record<string, number>;
   initialJoinCode: string;
   defaultName: string;
   defaultAvatar: AvatarId | null;
@@ -112,6 +116,7 @@ export function FriendsSheet({
   onLeave: () => Promise<void>;
   onKick: (targetId: string) => Promise<void>;
   onSendPing: (kind: QuickPingKind, label: string) => Promise<boolean>;
+  onDeletePing?: (pingId: string) => Promise<boolean>;
   onSendMessage: (body: string) => Promise<boolean>;
   onLocateMember: (member: SessionMember) => void;
   onSelectFriend?: (member: SessionMember) => void;
@@ -250,6 +255,7 @@ export function FriendsSheet({
   const meDisplayName = meMember?.name ?? creds?.name ?? defaultName;
   const meAvatar = (meMember?.avatar ?? creds?.avatar ?? defaultAvatar) as AvatarId | null;
   const meGlyph = skierBadgeGlyph(meDisplayName, meAvatar);
+  const groupMessages = messages.filter((m) => !m.recipientId);
 
   return (
     <div
@@ -443,11 +449,11 @@ export function FriendsSheet({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span
-                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-white shadow-xs ${
-                          SKIER_BG[creds.colorIndex % SKIER_BG.length]
-                        } ${meGlyph.isEmoji ? "text-lg" : "text-sm font-bold"}`}
+                        className={`flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-white shadow-xs ${
+                          meGlyph.avatarId ? "bg-white" : SKIER_BG[creds.colorIndex % SKIER_BG.length]
+                        } text-sm font-bold`}
                       >
-                        {meGlyph.text}
+                        {meGlyph.avatarId ? <AvatarFace id={meGlyph.avatarId} size={36} /> : meGlyph.text}
                       </span>
                       <div className="min-w-0">
                         <p className="truncate text-xs font-bold text-slate-900">
@@ -553,7 +559,7 @@ export function FriendsSheet({
                 }`}
               >
                 <MessageCircle className="size-3.5" />
-                Chat
+                Chat de groupe
                 {unreadChat > 0 && (
                   <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 text-[10px] font-bold text-white">
                     {unreadChat}
@@ -601,27 +607,46 @@ export function FriendsSheet({
                       {pings.slice(0, 4).map((ping) => {
                         const rel = formatRelativeTime(ping.createdAt, nowMs);
                         const emoji = QUICK_PINGS.find((q) => q.kind === ping.kind)?.emoji ?? "📍";
+                        const canDelete = Boolean(
+                          onDeletePing &&
+                            (ping.memberId === creds.memberId || creds.role === "admin"),
+                        );
                         return (
-                          <button
+                          <div
                             key={ping.id}
-                            type="button"
-                            onClick={() => onLocatePing(ping)}
-                            className="flex w-full items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 px-3 py-2 text-left active:bg-slate-100"
+                            className="flex w-full items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 px-3 py-2"
                           >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                                <span>{emoji}</span>
-                                <span className="truncate">
-                                  {displayNameOf(ping.memberId, ping.memberName)}
-                                </span>
-                                <span className="font-normal text-slate-600">· {ping.label}</span>
+                            <button
+                              type="button"
+                              onClick={() => onLocatePing(ping)}
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left active:opacity-80"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                                  <span>{emoji}</span>
+                                  <span className="truncate">
+                                    {displayNameOf(ping.memberId, ping.memberName)}
+                                  </span>
+                                  <span className="font-normal text-slate-600">· {ping.label}</span>
+                                </div>
+                                {ping.segName && (
+                                  <p className="mt-0.5 text-[11px] text-slate-500">Près de {ping.segName}</p>
+                                )}
                               </div>
-                              {ping.segName && (
-                                <p className="mt-0.5 text-[11px] text-slate-500">Près de {ping.segName}</p>
-                              )}
-                            </div>
-                            <span className="shrink-0 text-[11px] text-slate-400">{rel.text}</span>
-                          </button>
+                              <span className="shrink-0 text-[11px] text-slate-400">{rel.text}</span>
+                            </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeletePing?.(ping.id)}
+                                aria-label="Supprimer cette épingle"
+                                title="Supprimer l'épingle"
+                                className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600 active:scale-95"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -660,13 +685,13 @@ export function FriendsSheet({
                             className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                           >
                             <span
-                              className={`flex size-10 shrink-0 items-center justify-center rounded-full text-white shadow-xs ${
-                                SKIER_BG[m.colorIndex % SKIER_BG.length]
-                              } ${mGlyph.isEmoji ? "text-xl" : "text-sm font-bold"} ${
+                              className={`flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-white shadow-xs ${
+                                mGlyph.avatarId ? "bg-white ring-1 ring-slate-200" : SKIER_BG[m.colorIndex % SKIER_BG.length]
+                              } text-sm font-bold ${
                                 rel.stale ? "opacity-65" : ""
                               }`}
                             >
-                              {mGlyph.text}
+                              {mGlyph.avatarId ? <AvatarFace id={mGlyph.avatarId} size={40} /> : mGlyph.text}
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
@@ -676,6 +701,11 @@ export function FriendsSheet({
                                 {m.role === "admin" && (
                                   <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                                     Chef
+                                  </span>
+                                )}
+                                {!isMe && (unreadByFriend[m.id] ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    💬 {unreadByFriend[m.id]}
                                   </span>
                                 )}
                               </div>
@@ -690,8 +720,15 @@ export function FriendsSheet({
                                 {liveLocation?.ele != null
                                   ? `${formatAltitude(liveLocation.ele)} · `
                                   : ""}
-                                {!rel.stale && m.speed != null && m.speed > 0.6
-                                  ? `${formatKmh(m.speed)} km/h · `
+                                {!rel.stale && m.speed != null
+                                  ? (() => {
+                                      const sp = formatFriendSpeed(m.speed, {
+                                        accuracy: m.accuracy,
+                                        lastFixAt: m.lastFixAt,
+                                        nowMs,
+                                      });
+                                      return sp !== "À l'arrêt" && sp !== "—" ? `${sp} · ` : "";
+                                    })()
                                   : ""}
                                 <span className={rel.stale ? "text-amber-600" : "text-emerald-600 font-medium"}>
                                   {rel.text}
@@ -742,12 +779,12 @@ export function FriendsSheet({
               /* Group Chat Tab */
               <div className="flex flex-col">
                 <div className="max-h-[38dvh] min-h-[200px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
-                  {messages.length === 0 ? (
+                  {groupMessages.length === 0 ? (
                     <p className="py-10 text-center text-xs text-slate-400">
-                      Aucun message pour l&apos;instant. Dis à tes amis où tu es !
+                      Aucun message de groupe pour l&apos;instant. Dis à tes amis où tu es !
                     </p>
                   ) : (
-                    messages.map((msg) => {
+                    groupMessages.map((msg) => {
                       const isMe = msg.memberId === creds.memberId;
                       const timeStr = new Date(msg.createdAt).toLocaleTimeString("fr-FR", {
                         hour: "2-digit",

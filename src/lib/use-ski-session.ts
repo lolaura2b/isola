@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  QuickPingKind,
-  SessionCredentials,
-  SessionFixInput,
-  SessionMember,
-  SessionMessage,
-  SessionPing,
-  SessionSyncPayload,
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isPingFresh,
+  type QuickPingKind,
+  type SessionCredentials,
+  type SessionFixInput,
+  type SessionMember,
+  type SessionMessage,
+  type SessionPing,
+  type SessionSyncPayload,
 } from "@/lib/sessions-types";
 
 const CREDS_KEY = "isola-session-creds-v1";
@@ -73,9 +74,11 @@ export function useSkiSession(options: {
   const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "live" | "retrying">("idle");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [unreadChat, setUnreadChat] = useState(0);
+  const [unreadGroupChat, setUnreadGroupChat] = useState(0);
+  const [unreadByFriend, setUnreadByFriend] = useState<Record<string, number>>({});
 
   const chatOpenRef = useRef(false);
+  const openDmFriendIdRef = useRef<string | null>(null);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const seenPingIdsRef = useRef<Set<string>>(new Set());
   const initializedFeedRef = useRef(false);
@@ -86,8 +89,28 @@ export function useSkiSession(options: {
 
   const setChatOpen = useCallback((open: boolean) => {
     chatOpenRef.current = open;
-    if (open) setUnreadChat(0);
+    if (open) setUnreadGroupChat(0);
   }, []);
+
+  const setOpenDmFriendId = useCallback((friendId: string | null) => {
+    openDmFriendIdRef.current = friendId;
+    if (friendId) {
+      setUnreadByFriend((prev) => {
+        if (!prev[friendId]) return prev;
+        const next = { ...prev };
+        delete next[friendId];
+        return next;
+      });
+    }
+  }, []);
+
+  const totalUnreadChat = useMemo(() => {
+    let total = unreadGroupChat;
+    for (const count of Object.values(unreadByFriend)) {
+      total += count;
+    }
+    return total;
+  }, [unreadGroupChat, unreadByFriend]);
 
   const resetLocalState = useCallback(() => {
     setCreds(null);
@@ -96,7 +119,8 @@ export function useSkiSession(options: {
     setPings([]);
     setMessages([]);
     setSyncStatus("idle");
-    setUnreadChat(0);
+    setUnreadGroupChat(0);
+    setUnreadByFriend({});
     seenMsgIdsRef.current.clear();
     seenPingIdsRef.current.clear();
     initializedFeedRef.current = false;
@@ -116,8 +140,11 @@ export function useSkiSession(options: {
           fix: gpsActiveRef.current ? options.latestFixRef.current : null,
         });
 
+        const nowMs = Date.now();
+        const freshPings = data.pings.filter((p) => isPingFresh(p.createdAt, nowMs));
+
         setMembers(data.members);
-        setPings(data.pings);
+        setPings(freshPings);
         setMessages(data.messages);
         setSyncStatus("live");
         setError(null);
@@ -141,24 +168,43 @@ export function useSkiSession(options: {
           saveStoredCreds(updated);
         }
 
-        // Track unread messages & new pings from others
+        // Track unread group messages, unread private DMs & new pings from others
         if (!initializedFeedRef.current) {
           for (const m of data.messages) seenMsgIdsRef.current.add(m.id);
-          for (const p of data.pings) seenPingIdsRef.current.add(p.id);
+          for (const p of freshPings) seenPingIdsRef.current.add(p.id);
           initializedFeedRef.current = true;
         } else {
-          let addedUnread = 0;
+          let addedGroupUnread = 0;
+          const addedDmUnread: Record<string, number> = {};
           for (const m of data.messages) {
             if (!seenMsgIdsRef.current.has(m.id)) {
               seenMsgIdsRef.current.add(m.id);
-              if (m.memberId !== active.memberId && !chatOpenRef.current) {
-                addedUnread += 1;
+              if (m.memberId !== active.memberId) {
+                if (m.recipientId === active.memberId) {
+                  if (openDmFriendIdRef.current !== m.memberId) {
+                    addedDmUnread[m.memberId] = (addedDmUnread[m.memberId] ?? 0) + 1;
+                  }
+                } else if (!m.recipientId) {
+                  if (!chatOpenRef.current) {
+                    addedGroupUnread += 1;
+                  }
+                }
               }
             }
           }
-          if (addedUnread > 0) setUnreadChat((u) => u + addedUnread);
+          if (addedGroupUnread > 0) setUnreadGroupChat((u) => u + addedGroupUnread);
+          const dmKeys = Object.keys(addedDmUnread);
+          if (dmKeys.length > 0) {
+            setUnreadByFriend((prev) => {
+              const next = { ...prev };
+              for (const k of dmKeys) {
+                next[k] = (next[k] ?? 0) + addedDmUnread[k];
+              }
+              return next;
+            });
+          }
 
-          for (const p of data.pings) {
+          for (const p of freshPings) {
             if (!seenPingIdsRef.current.has(p.id)) {
               seenPingIdsRef.current.add(p.id);
               if (p.memberId !== active.memberId) {
@@ -322,6 +368,27 @@ export function useSkiSession(options: {
     [creds, options.latestFixRef],
   );
 
+  const deletePing = useCallback(
+    async (pingId: string) => {
+      if (!creds) return false;
+      try {
+        await postSession<{ ok: true; deletedId: string }>({
+          action: "delete_ping",
+          code: creds.code,
+          memberId: creds.memberId,
+          token: creds.token,
+          pingId,
+        });
+        setPings((prev) => prev.filter((p) => p.id !== pingId));
+        return true;
+      } catch (err) {
+        setError((err as Error).message);
+        return false;
+      }
+    },
+    [creds],
+  );
+
   const updateProfile = useCallback(
     async (input: { name?: string; avatar?: string | null }) => {
       if (!creds) return null;
@@ -364,7 +431,7 @@ export function useSkiSession(options: {
   );
 
   const sendMessage = useCallback(
-    async (body: string) => {
+    async (body: string, recipientId?: string | null) => {
       if (!creds || !body.trim()) return false;
       try {
         const msg = await postSession<SessionMessage>({
@@ -373,6 +440,7 @@ export function useSkiSession(options: {
           memberId: creds.memberId,
           token: creds.token,
           body,
+          ...(recipientId ? { recipientId } : {}),
         });
         seenMsgIdsRef.current.add(msg.id);
         setMessages((prev) => [...prev, msg]);
@@ -394,13 +462,18 @@ export function useSkiSession(options: {
     error,
     setError,
     busy,
-    unreadChat,
+    unreadChat: unreadGroupChat,
+    unreadGroupChat,
+    unreadByFriend,
+    totalUnreadChat,
     setChatOpen,
+    setOpenDmFriendId,
     create,
     join,
     leave,
     kick,
     sendPing,
+    deletePing,
     sendMessage,
     updateProfile,
     syncNow,

@@ -15,6 +15,7 @@ import {
   Users,
   Utensils,
   X,
+  Trash2,
 } from "lucide-react";
 import { DetailSheet } from "@/components/detail-sheet";
 import { FriendActionSheet } from "@/components/friend-action-sheet";
@@ -36,6 +37,7 @@ import {
   searchCatalogItems,
   type DomainFilter,
 } from "@/lib/domain-helpers";
+import { isValidOutingSample, sanitizeGpsSpeed } from "@/lib/friend-status";
 import { formatDuration, formatKm, formatKmh, haversine } from "@/lib/geo";
 import { liftSpecFor } from "@/lib/lift-specs";
 import type { MeetupRecommendation } from "@/lib/meetup";
@@ -156,9 +158,17 @@ function loadSavedName(): string {
 
 function recordOutingSample(
   current: OutingState,
-  ev: { dtMs: number; distM: number; speedMps: number; match: Match | null; now: number },
+  ev: {
+    dtMs: number;
+    distM: number;
+    speedMps: number;
+    accuracy?: number | null;
+    match: Match | null;
+    now: number;
+  },
 ): OutingState {
   if (!current.active) return current;
+  if (!isValidOutingSample(ev)) return current;
   const kind = ev.match?.kind;
   const isPiste = kind === "piste";
   const isLift = kind === "lift";
@@ -378,7 +388,9 @@ export function SkiApp() {
           const ele = pos.coords.altitude ?? null;
           const prev = prevFixRef.current;
 
-          let speed = pos.coords.speed != null && pos.coords.speed >= 0 ? pos.coords.speed : 0;
+          const acc = pos.coords.accuracy;
+          const goodAccuracy = acc == null || !Number.isFinite(acc) || acc <= 25;
+          let speed = sanitizeGpsSpeed(pos.coords.speed, acc);
           let climbMps = 0;
           let distM = 0;
           let dtMs = 0;
@@ -386,8 +398,9 @@ export function SkiApp() {
           if (prev) {
             dtMs = Math.max(200, now - prev.ts);
             distM = haversine(prev.lon, prev.lat, lon, lat);
-            if (speed === 0 && dtMs > 500 && distM > 2 && distM < 200) {
-              speed = distM / (dtMs / 1000);
+            const moveThreshold = Math.max(8, (acc ?? 10) * 0.6);
+            if (goodAccuracy && speed === 0 && dtMs > 500 && distM > moveThreshold && distM < 200) {
+              speed = sanitizeGpsSpeed(distM / (dtMs / 1000), acc);
             }
             if (ele != null && prev.ele != null && dtMs > 1000) {
               climbMps = (ele - prev.ele) / (dtMs / 1000);
@@ -429,7 +442,14 @@ export function SkiApp() {
 
           if (outingRef.current.active && prev) {
             setOuting((cur) =>
-              recordOutingSample(cur, { dtMs, distM, speedMps: speed, match: matched, now }),
+              recordOutingSample(cur, {
+                dtMs,
+                distM,
+                speedMps: speed,
+                accuracy: pos.coords.accuracy,
+                match: matched,
+                now,
+              }),
             );
           }
         },
@@ -520,22 +540,32 @@ export function SkiApp() {
     [meFix?.lon, meFix?.lat],
   );
 
-  // Recalculate route when start, destination, skier level, or GPS position changes
+  const lastFocusedRouteKeyRef = useRef<string | null>(null);
+
+  // Recalculate route when start, destination, skier level, or GPS position changes.
+  // Only auto-frame the camera ONCE when the user explicitly starts/changes the route,
+  // never when live GPS coordinates tick in the background.
   useEffect(() => {
     if (!routeEnd) {
       setRoutePlan(null);
+      lastFocusedRouteKeyRef.current = null;
       return;
     }
+    const routeKey = JSON.stringify([routeStart, routeEnd, skierLevel]);
+    const isNewRoute = routeKey !== lastFocusedRouteKeyRef.current;
     const fromLon = routeStart.kind === "gps" ? userOrigin.lon : routeStart.lon;
     const fromLat = routeStart.kind === "gps" ? userOrigin.lat : routeStart.lat;
     const toLon = routeEnd.kind === "gps" ? userOrigin.lon : routeEnd.lon;
     const toLat = routeEnd.kind === "gps" ? userOrigin.lat : routeEnd.lat;
     const plan = planRoute(fromLon, fromLat, toLon, toLat, { level: skierLevel });
     setRoutePlan(plan);
-    setUseAltRoute(false);
-    if (plan.ok && plan.line.length >= 2) {
-      const b = boundsOfLine(plan.line);
-      if (b) triggerFocus({ bounds: b, bottomPad: 140 });
+    if (isNewRoute) {
+      lastFocusedRouteKeyRef.current = routeKey;
+      setUseAltRoute(false);
+      if (plan.ok && plan.line.length >= 2) {
+        const b = boundsOfLine(plan.line);
+        if (b) triggerFocus({ bounds: b, bottomPad: 140 });
+      }
     }
   }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus]);
 
@@ -627,18 +657,26 @@ export function SkiApp() {
     [resolveMemberDisplayName],
   );
 
-  const handlePingFriend = useCallback(
-    async (friend: SessionMember, message: string) => {
+  const { setOpenDmFriendId } = session;
+  useEffect(() => {
+    setOpenDmFriendId(sheet?.kind === "friend" ? sheet.memberId : null);
+  }, [sheet, setOpenDmFriendId]);
+
+  const handleSendPrivateMessage = useCallback(
+    async (friend: SessionMember, message: string, pinOnMap: boolean) => {
       const cleaned = message.trim();
       if (!cleaned) return false;
       const display = resolveMemberDisplayName(friend.id, friend.name);
       const firstName = display.split(/\s+/)[0] || display;
-      const pingLabel = `@${firstName} · ${cleaned}`.slice(0, 80);
-      const [pingOk, msgOk] = await Promise.all([
-        session.sendPing({ kind: "meet", label: pingLabel }),
-        session.sendMessage(`@${firstName} · ${cleaned}`),
-      ]);
-      return Boolean(pingOk || msgOk);
+      if (pinOnMap) {
+        const pingLabel = `@${firstName} · ${cleaned}`.slice(0, 80);
+        const [msgOk, pingOk] = await Promise.all([
+          session.sendMessage(cleaned, friend.id),
+          session.sendPing({ kind: "meet", label: pingLabel }),
+        ]);
+        return Boolean(msgOk || pingOk);
+      }
+      return session.sendMessage(cleaned, friend.id);
     },
     [resolveMemberDisplayName, session],
   );
@@ -742,9 +780,10 @@ export function SkiApp() {
           lat: m.lat!,
           stale: rel.stale || !m.gpsActive,
           agoLabel: rel.stale ? rel.text : undefined,
+          unreadDmCount: session.unreadByFriend[m.id] ?? 0,
         };
       });
-  }, [session.members, session.creds?.memberId, nowMs, resolveMemberDisplayName]);
+  }, [session.members, session.creds?.memberId, session.unreadByFriend, nowMs, resolveMemberDisplayName]);
 
   // Active pings from last 30 minutes for map display
   const activeMapPings = useMemo(() => {
@@ -1041,9 +1080,25 @@ export function SkiApp() {
                   locatePing(pingToast);
                   setPingToast(null);
                 }}
-                className="shrink-0 rounded-xl bg-[#0ea5e9] px-3 py-1.5 text-xs font-semibold text-white"
+                className="shrink-0 rounded-xl bg-[#0ea5e9] px-2.5 py-1.5 text-xs font-semibold text-white"
               >
                 Voir
+              </button>
+            )}
+            {(pingToast.memberId === session.creds?.memberId || session.creds?.role === "admin") && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = pingToast.id;
+                  setPingToast(null);
+                  await session.deletePing(id);
+                }}
+                aria-label="Supprimer l'épingle"
+                title="Supprimer l'épingle de la carte"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-red-600/90 px-2.5 py-1.5 text-xs font-semibold text-white active:scale-95"
+              >
+                <Trash2 className="size-3.5" />
+                Supprimer
               </button>
             )}
             <button
@@ -1112,18 +1167,28 @@ export function SkiApp() {
           if (!friend) return null;
           const resolvedName = resolveMemberDisplayName(friend.id, friend.name);
           const hasAlias = resolvedName !== friend.name;
+          const meId = session.creds?.memberId;
+          const privateMessages = meId
+            ? session.messages.filter(
+                (m) =>
+                  (m.memberId === meId && m.recipientId === friend.id) ||
+                  (m.memberId === friend.id && m.recipientId === meId),
+              )
+            : [];
           return (
             <FriendActionSheet
               friend={friend}
+              meId={meId}
               displayName={resolvedName}
               hasLocalAlias={hasAlias}
               userPos={userOrigin}
               gpsActive={gpsEnabled && Boolean(meFix)}
               skierLevel={skierLevel}
+              privateMessages={privateMessages}
               onChangeLevel={setSkierLevel}
               onRouteToFriend={handleRouteToFriend}
               onProposeMeetup={handleProposeMeetup}
-              onPingFriend={handlePingFriend}
+              onSendPrivateMessage={handleSendPrivateMessage}
               onRenameLocal={handleRenameLocal}
               onLocateFriend={locateMember}
               onInspectFeature={selectCatalogItem}
@@ -1254,7 +1319,8 @@ export function SkiApp() {
             syncStatus={session.syncStatus}
             error={session.error}
             busy={session.busy}
-            unreadChat={session.unreadChat}
+            unreadChat={session.unreadGroupChat}
+            unreadByFriend={session.unreadByFriend}
             initialJoinCode={initialJoinCode}
             defaultName={savedName}
             defaultAvatar={savedAvatar}
@@ -1267,6 +1333,7 @@ export function SkiApp() {
             onLeave={session.leave}
             onKick={session.kick}
             onSendPing={(kind, label) => session.sendPing({ kind, label })}
+            onDeletePing={session.deletePing}
             onSendMessage={session.sendMessage}
             onLocateMember={locateMember}
             onSelectFriend={openFriendSheet}
@@ -1368,41 +1435,48 @@ export function SkiApp() {
                 )}
               </div>
 
-              {/* Screen Wake Lock Toggle */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <Sun className="size-4 text-amber-600" />
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">
-                        Garder l&apos;écran allumé
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {wakeLockSupported
-                          ? wakeLockActive
-                            ? "Écran maintenu actif (Wake Lock)"
-                            : "Empêche la mise en veille sur les pistes"
-                          : "Non pris en charge par ce navigateur"}
+              {/* Screen Wake Lock Toggle (web only) or Native Android confirmation pill */}
+              {isNativeAndroid ? (
+                <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900">
+                  <span className="size-2.5 shrink-0 rounded-full bg-emerald-500" />
+                  <span className="text-xs font-bold">
+                    Suivi GPS natif actif même écran verrouillé
+                  </span>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Sun className="size-4 text-amber-600" />
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">
+                          Garder l&apos;écran allumé
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {wakeLockSupported
+                            ? wakeLockActive
+                              ? "Écran maintenu actif (Wake Lock)"
+                              : "Empêche la mise en veille sur les pistes"
+                            : "Non pris en charge par ce navigateur"}
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      disabled={!wakeLockSupported}
+                      onClick={() => setWakeLockWanted((w) => !w)}
+                      className={`rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
+                        wakeLockWanted ? "bg-[#0ea5e9] text-white" : "bg-slate-200 text-slate-700"
+                      }`}
+                    >
+                      {wakeLockWanted ? "Actif" : "Off"}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!wakeLockSupported}
-                    onClick={() => setWakeLockWanted((w) => !w)}
-                    className={`rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                      wakeLockWanted ? "bg-[#0ea5e9] text-white" : "bg-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {wakeLockWanted ? "Actif" : "Off"}
-                  </button>
+                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                    Astuce navigateur : sur smartphone, le GPS web se met en pause si l&apos;écran est verrouillé longtemps. Garde l&apos;app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position.
+                  </p>
                 </div>
-                <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                  {isNativeAndroid
-                    ? "Appli native Android active : le suivi GPS continue même écran verrouillé (icône Isola Piste visible en haut de l'écran)."
-                    : "Astuce navigateur : sur smartphone, le GPS web se met en pause si l'écran est verrouillé longtemps. Garde l'app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position."}
-                </p>
-              </div>
+              )}
 
               {/* Quick Route Shortcut */}
               <button
@@ -1457,7 +1531,7 @@ export function SkiApp() {
               )
             }
             label={session.creds ? `Amis (${session.members.length})` : "Amis"}
-            badge={session.unreadChat > 0 ? session.unreadChat : undefined}
+            badge={session.totalUnreadChat > 0 ? session.totalUnreadChat : undefined}
             onClick={() =>
               setSheet((cur) => (cur?.kind === "friends" ? null : { kind: "friends" }))
             }

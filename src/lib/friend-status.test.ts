@@ -8,7 +8,9 @@ import {
   formatFreshness,
   formatFriendDistance,
   formatFriendSpeed,
+  isValidOutingSample,
   locateSkierOnDomain,
+  sanitizeGpsSpeed,
 } from "./friend-status.ts";
 
 /** Point located halfway along a segment's length. */
@@ -148,6 +150,60 @@ describe("friend stat formatters", () => {
     assert.equal(formatFreshness("2026-12-28T11:59:42Z", now), "il y a 18 s");
     assert.equal(formatFreshness("2026-12-28T11:57:00Z", now), "il y a 3 min");
     assert.equal(formatFreshness(null, now), "—");
+  });
+
+  it("guards against indoor GPS speed drift (poor accuracy > 30m or stale fix > 20s)", () => {
+    const now = Date.parse("2026-12-28T14:00:00Z");
+    // 22 km/h reported indoors with 45m network/GPS accuracy -> À l'arrêt
+    assert.equal(
+      formatFriendSpeed(22 / 3.6, { accuracy: 45, lastFixAt: "2026-12-28T13:59:58Z", nowMs: now }),
+      "À l'arrêt",
+    );
+    // 22 km/h with good outdoor accuracy (10m) and fresh fix (2s ago) -> 22 km/h
+    assert.equal(
+      formatFriendSpeed(22 / 3.6, { accuracy: 10, lastFixAt: "2026-12-28T13:59:58Z", nowMs: now }),
+      "22 km/h",
+    );
+    // Stale fix older than 20s without fresh movement -> À l'arrêt
+    assert.equal(
+      formatFriendSpeed(22 / 3.6, { accuracy: 10, lastFixAt: "2026-12-28T13:59:30Z", nowMs: now }),
+      "À l'arrêt",
+    );
+    // sanitizeGpsSpeed zeroes noisy indoor fixes (> 25m), slow jitter (< 0.8 m/s), and impossible GPS spikes (> 130 km/h)
+    assert.equal(sanitizeGpsSpeed(6.1, 35), 0);
+    assert.equal(sanitizeGpsSpeed(0.5, 8), 0);
+    assert.equal(sanitizeGpsSpeed(6.1, 12), 6.1);
+    // 455 km/h GPS spike -> rejected!
+    assert.equal(sanitizeGpsSpeed(455 / 3.6, 8), 0);
+    assert.equal(formatFriendSpeed(455 / 3.6, { accuracy: 8 }), "—");
+  });
+
+  it("rejects impossible 455 km/h GPS spikes, poor accuracy (> 25m), and sub-1s dt in outing samples", () => {
+    // 455 km/h direct speed spike
+    assert.equal(
+      isValidOutingSample({ dtMs: 3000, distM: 20, speedMps: 455 / 3.6, accuracy: 8 }),
+      false,
+    );
+    // 455 km/h implied teleport jump (380m in 3s = 126.7 m/s = 456 km/h)
+    assert.equal(
+      isValidOutingSample({ dtMs: 3000, distM: 380, speedMps: 5, accuracy: 8 }),
+      false,
+    );
+    // Poor accuracy (> 25m)
+    assert.equal(
+      isValidOutingSample({ dtMs: 3000, distM: 25, speedMps: 8, accuracy: 32 }),
+      false,
+    );
+    // dt < 1s
+    assert.equal(
+      isValidOutingSample({ dtMs: 500, distM: 10, speedMps: 8, accuracy: 8 }),
+      false,
+    );
+    // Normal outdoor ski sample (45 km/h = 12.5 m/s, 37.5m in 3s, 8m accuracy) -> valid
+    assert.equal(
+      isValidOutingSample({ dtMs: 3000, distM: 37.5, speedMps: 12.5, accuracy: 8 }),
+      true,
+    );
   });
 
   it("computes the distance from the user only when both positions exist", () => {

@@ -7,6 +7,7 @@ import {
   MAX_SESSION_MEMBERS,
   SessionError,
   createSession,
+  deletePing,
   getSessionPreview,
   joinSession,
   kickMember,
@@ -43,8 +44,10 @@ describe("sessions.server (PGlite)", () => {
     const pg = new PGlite();
     const schema1 = readFileSync(new URL("../../migrations/0001_ski_sessions.sql", import.meta.url), "utf8");
     const schema2 = readFileSync(new URL("../../migrations/0002_member_avatar.sql", import.meta.url), "utf8");
+    const schema3 = readFileSync(new URL("../../migrations/0003_private_messages.sql", import.meta.url), "utf8");
     await pg.exec(schema1);
     await pg.exec(schema2);
+    await pg.exec(schema3);
     sql = makePgliteSql(pg);
   });
 
@@ -172,24 +175,25 @@ describe("sessions.server (PGlite)", () => {
     assert.equal(synced.me.role, "admin");
   });
 
-  it("supports optional avatar on create/join and live profile rename + avatar update", async () => {
+  it("supports optional avatar on create/join and live profile rename + legacy avatar mapping", async () => {
+    // Legacy avatar id ("fox") maps cleanly to illustrated head ("beanie-orange")
     const admin = await createSession(sql, { name: "JR", avatar: "fox" });
-    assert.equal(admin.avatar, "fox");
+    assert.equal(admin.avatar, "beanie-orange");
 
     // Backward-compatible join without avatar
     const friend = await joinSession(sql, { code: admin.code, name: "Skieur" });
     assert.equal(friend.avatar, null);
 
-    // Friend renames self & picks avatar live
+    // Friend renames self & picks new illustrated avatar live
     const updated = await updateMemberProfile(sql, {
       code: admin.code,
       memberId: friend.memberId,
       token: friend.token,
       name: "Laura",
-      avatar: "penguin",
+      avatar: "ponytail-pink",
     });
     assert.equal(updated.name, "Laura");
-    assert.equal(updated.avatar, "penguin");
+    assert.equal(updated.avatar, "ponytail-pink");
 
     // Admin sees updated name & avatar immediately on next sync
     const s = await syncSession(sql, {
@@ -200,6 +204,110 @@ describe("sessions.server (PGlite)", () => {
     });
     const laura = s.members.find((m) => m.id === friend.memberId)!;
     assert.equal(laura.name, "Laura");
-    assert.equal(laura.avatar, "penguin");
+    assert.equal(laura.avatar, "ponytail-pink");
+  });
+
+  it("keeps 1-to-1 private messages strictly between sender and recipient while sharing group chat", async () => {
+    const jr = await createSession(sql, { name: "JR" });
+    const laura = await joinSession(sql, { code: jr.code, name: "Laura" });
+    const tibo = await joinSession(sql, { code: jr.code, name: "Tibo" });
+
+    // Group message visible to all 3
+    const grp = await sendMessage(sql, {
+      code: jr.code,
+      memberId: jr.memberId,
+      token: jr.token,
+      body: "On se retrouve au Front de Neige",
+    });
+    assert.equal(grp.recipientId, null);
+
+    // Private DM from JR to Laura
+    const dm = await sendMessage(sql, {
+      code: jr.code,
+      memberId: jr.memberId,
+      token: jr.token,
+      recipientId: laura.memberId,
+      body: "Coucou choup, tu es où ?",
+    });
+    assert.equal(dm.recipientId, laura.memberId);
+
+    const [syncJr, syncLaura, syncTibo] = await Promise.all([
+      syncSession(sql, { code: jr.code, memberId: jr.memberId, token: jr.token, gpsActive: false }),
+      syncSession(sql, { code: jr.code, memberId: laura.memberId, token: laura.token, gpsActive: false }),
+      syncSession(sql, { code: jr.code, memberId: tibo.memberId, token: tibo.token, gpsActive: false }),
+    ]);
+
+    assert.equal(syncJr.messages.length, 2);
+    assert.equal(syncLaura.messages.length, 2);
+    // Strict privacy: Tibo only sees the group message, NEVER the DM between JR and Laura!
+    assert.equal(syncTibo.messages.length, 1);
+    assert.equal(syncTibo.messages[0].id, grp.id);
+  });
+
+  it("allows ping author or session admin to delete a map pin, and blocks unrelated members", async () => {
+    const jr = await createSession(sql, { name: "JR" });
+    const laura = await joinSession(sql, { code: jr.code, name: "Laura" });
+    const tibo = await joinSession(sql, { code: jr.code, name: "Tibo" });
+
+    const pingByLaura = await sendPing(sql, {
+      code: jr.code,
+      memberId: laura.memberId,
+      token: laura.token,
+      kind: "meet",
+      label: "Pause café ici",
+      lon: 7.155,
+      lat: 44.186,
+    });
+
+    // Tibo (neither author nor admin) cannot delete Laura's ping
+    await assert.rejects(
+      () =>
+        deletePing(sql, {
+          code: jr.code,
+          memberId: tibo.memberId,
+          token: tibo.token,
+          pingId: pingByLaura.id,
+        }),
+      (err: unknown) => err instanceof SessionError && err.code === "FORBIDDEN",
+    );
+
+    // Laura (author) deletes her own ping
+    const delRes = await deletePing(sql, {
+      code: jr.code,
+      memberId: laura.memberId,
+      token: laura.token,
+      pingId: pingByLaura.id,
+    });
+    assert.equal(delRes.ok, true);
+
+    const synced = await syncSession(sql, {
+      code: jr.code,
+      memberId: jr.memberId,
+      token: jr.token,
+      gpsActive: false,
+    });
+    assert.equal(synced.pings.find((p) => p.id === pingByLaura.id), undefined);
+
+    // Admin (JR) can also delete another member's ping
+    const pingByTibo = await sendPing(sql, {
+      code: jr.code,
+      memberId: tibo.memberId,
+      token: tibo.token,
+      kind: "pause",
+      label: "Je vous attends",
+    });
+    await deletePing(sql, {
+      code: jr.code,
+      memberId: jr.memberId,
+      token: jr.token,
+      pingId: pingByTibo.id,
+    });
+    const synced2 = await syncSession(sql, {
+      code: jr.code,
+      memberId: tibo.memberId,
+      token: tibo.token,
+      gpsActive: false,
+    });
+    assert.equal(synced2.pings.find((p) => p.id === pingByTibo.id), undefined);
   });
 });
