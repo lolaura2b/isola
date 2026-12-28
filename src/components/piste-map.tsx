@@ -14,6 +14,7 @@ import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
 import { SKIER_VAR } from "@/lib/ski";
 import { endpointsOfSegments, type GeoBounds } from "@/lib/domain-helpers";
 import { AvatarFaceSvg } from "@/components/avatar-face";
+import { selfMarkerLabel } from "@/lib/self-profile";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import {
   applyButtonZoom,
@@ -56,7 +57,8 @@ export type TapHit =
   | { type: "segment"; segId: string; lon: number; lat: number }
   | { type: "poi"; poiId: string }
   | { type: "peer"; peerId: string }
-  | { type: "ping"; pingId: string };
+  | { type: "ping"; pingId: string }
+  | { type: "self" };
 
 type View = MapView;
 export type BaseMap = "ski" | "topo" | "sat" | "official";
@@ -228,6 +230,8 @@ type ProjectedSeg = {
 export function PisteMap({
   meFix,
   meColor,
+  meAvatar,
+  meName,
   follow,
   onFollowToggle,
   onUserInteract,
@@ -243,6 +247,10 @@ export function PisteMap({
 }: {
   meFix: MapFix | null;
   meColor?: string;
+  /** User's own illustrated avatar (personal profile), shown on their GPS marker. */
+  meAvatar?: string | null;
+  /** User's own display name, shown in the "Moi" pill. */
+  meName?: string | null;
   follow: boolean;
   onFollowToggle: () => void;
   onUserInteract: () => void;
@@ -540,25 +548,31 @@ export function PisteMap({
       y: size.h / 2 - (y - viewRef.current.cy) * viewRef.current.scale,
     });
 
-    // 1. Pings
+    // 1. Live markers: pings, buddies and the user's own GPS avatar.
+    // When several overlap, the closest marker to the finger wins.
+    let bestMarker: { hit: TapHit; d: number } | null = null;
+    const considerMarker = (hit: TapHit, lon: number, lat: number, radius: number) => {
+      const p = projectPoint(lon, lat);
+      const sp = toScreen(p.x, p.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d < radius && (!bestMarker || d < bestMarker.d)) bestMarker = { hit, d };
+    };
     for (const ping of pings) {
       if (ping.lon == null || ping.lat == null) continue;
-      const p = projectPoint(ping.lon, ping.lat);
-      const sp = toScreen(p.x, p.y);
-      if (Math.hypot(sp.x - sx, sp.y - sy) < 26) {
-        onTap({ type: "ping", pingId: ping.id });
-        return;
-      }
+      considerMarker({ type: "ping", pingId: ping.id }, ping.lon, ping.lat, 26);
     }
-
-    // 2. Buddies (generous glove-friendly hit target for enlarged avatar badges)
+    // Buddies (generous glove-friendly hit target for enlarged avatar badges)
     for (const b of buddies) {
-      const p = projectPoint(b.lon, b.lat);
-      const sp = toScreen(p.x, p.y);
-      if (Math.hypot(sp.x - sx, sp.y - sy) < 32) {
-        onTap({ type: "peer", peerId: b.id });
-        return;
-      }
+      considerMarker({ type: "peer", peerId: b.id }, b.lon, b.lat, 32);
+    }
+    // Own GPS marker (same generous glove-friendly radius as friends)
+    if (meFix) {
+      considerMarker({ type: "self" }, meFix.lon, meFix.lat, 32);
+    }
+    if (bestMarker) {
+      const chosen: { hit: TapHit; d: number } = bestMarker;
+      onTap(chosen.hit);
+      return;
     }
 
     // In Plan Officiel mode, the base map is the official panoramic artwork (only live markers are tappable)
@@ -1644,46 +1658,101 @@ export function PisteMap({
           );
         })}
 
-        {/* User GPS Position */}
-        {mePt && (
-          <g>
-            {!isOfficial && meFix?.accuracy != null && meFix.accuracy > 5 && meFix.accuracy < 180 && (
+        {/* User GPS Position: own illustrated avatar + pulsing cyan GPS halo + "Moi" pill */}
+        {mePt && (() => {
+          const selfGlyph = skierBadgeGlyph(meName ?? "", meAvatar);
+          const selfLabel = selfMarkerLabel(meName);
+          const selfPillW = px(selfLabel.length * 6.3 + 22);
+          const halo = "#0ea5e9";
+          return (
+            <g data-self-marker="true">
+              {!isOfficial && meFix?.accuracy != null && meFix.accuracy > 5 && meFix.accuracy < 180 && (
+                <circle
+                  cx={mePt.x}
+                  cy={-mePt.y}
+                  r={meFix.accuracy}
+                  fill={halo}
+                  fillOpacity={0.12}
+                  stroke={halo}
+                  strokeOpacity={0.35}
+                  strokeWidth={px(1.2)}
+                />
+              )}
+              {/* Pulsing cyan GPS halo, distinct from friends' colour halos */}
               <circle
                 cx={mePt.x}
                 cy={-mePt.y}
-                r={meFix.accuracy}
-                fill={meColor || "#0e7c9b"}
-                fillOpacity={0.14}
-                stroke={meColor || "#0e7c9b"}
-                strokeOpacity={0.35}
-                strokeWidth={px(1.2)}
-              />
-            )}
-            {isOfficial && (
-              <circle
-                cx={mePt.x}
-                cy={-mePt.y}
-                r={px(16)}
-                fill={meColor || "#ff5a1f"}
+                r={px(23)}
+                fill={halo}
                 fillOpacity={0.3}
                 className="animate-map-pulse"
               />
-            )}
-            <circle
-              cx={mePt.x}
-              cy={-mePt.y}
-              r={px(isOfficial ? 11.5 : 10.5)}
-              fill="#ffffff"
-              fillOpacity={0.98}
-            />
-            <circle
-              cx={mePt.x}
-              cy={-mePt.y}
-              r={px(isOfficial ? 7.6 : 6.8)}
-              fill={meColor || (isOfficial ? "#ff5a1f" : "#0e7c9b")}
-            />
-          </g>
-        )}
+              <circle
+                cx={mePt.x}
+                cy={-mePt.y}
+                r={px(19.5)}
+                fill="none"
+                stroke={halo}
+                strokeOpacity={0.75}
+                strokeWidth={px(1.6)}
+              />
+              {/* Soft drop shadow for contrast on bright snow */}
+              <circle cx={mePt.x} cy={-mePt.y + px(1.8)} r={px(16.2)} fill="rgba(11,31,58,0.24)" />
+              <circle
+                cx={mePt.x}
+                cy={-mePt.y}
+                r={px(15.5)}
+                fill={selfGlyph.avatarId ? "#ffffff" : meColor || halo}
+                stroke={halo}
+                strokeWidth={px(3.4)}
+              />
+              {selfGlyph.avatarId ? (
+                <g
+                  transform={`translate(${mePt.x - px(14)}, ${-mePt.y - px(14)}) scale(${px(28) / 64})`}
+                  style={{ pointerEvents: "none" }}
+                >
+                  <AvatarFaceSvg id={selfGlyph.avatarId} />
+                </g>
+              ) : (
+                <text
+                  x={mePt.x}
+                  y={-mePt.y + px(4.8)}
+                  textAnchor="middle"
+                  fontSize={px(13.5)}
+                  fontWeight={800}
+                  fill="#ffffff"
+                  style={{ pointerEvents: "none" }}
+                >
+                  {selfGlyph.text}
+                </text>
+              )}
+              {/* "Moi" pill */}
+              <g style={{ pointerEvents: "none" }}>
+                <rect
+                  x={mePt.x - selfPillW / 2}
+                  y={-mePt.y - px(41)}
+                  width={selfPillW}
+                  height={px(19.5)}
+                  rx={px(9.75)}
+                  fill={halo}
+                  fillOpacity={0.96}
+                  stroke="#ffffff"
+                  strokeWidth={px(1.6)}
+                />
+                <text
+                  x={mePt.x}
+                  y={-mePt.y - px(27.6)}
+                  textAnchor="middle"
+                  fontSize={px(10.5)}
+                  fontWeight={800}
+                  fill="#ffffff"
+                >
+                  {selfLabel}
+                </text>
+              </g>
+            </g>
+          );
+        })()}
       </svg>
 
       {/* Right-side Glove-Friendly Floating Map Controls */}
