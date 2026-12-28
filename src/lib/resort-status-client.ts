@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CatalogItem } from "./network.ts";
+import type { OpenCount, PisteColor, ResortConditions } from "./lumiplan-status.ts";
 
 export type LiveStatus = "open" | "closed" | "scheduled" | "delayed";
 export type LiveStatusOrUnknown = LiveStatus | "unknown";
@@ -10,6 +11,7 @@ export type SegmentLiveStatus = {
   hours?: string;
   message?: string;
   grooming?: string;
+  sector?: string;
 };
 
 export type ResortStatusPayload = {
@@ -18,6 +20,8 @@ export type ResortStatusPayload = {
   stale?: boolean;
   sourceUrl: string;
   summary: {
+    conditions?: ResortConditions;
+    pistesByDifficulty?: Partial<Record<PisteColor, OpenCount>>;
     liftsOpen: number | null;
     liftsTotal: number | null;
     pistesOpen: number | null;

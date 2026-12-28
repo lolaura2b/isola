@@ -13,8 +13,9 @@ import {
   LUMIPLAN_SOURCE_URL,
   RESORT_STATUS_TTL_MS,
 } from "./lumiplan-status.ts";
-import { resort } from "./network.ts";
+import { catalog, pois, resort } from "./network.ts";
 import { closedSegmentIdsOf, itemLiveStatus } from "./resort-status-client.ts";
+import { domainOpenCounts, filterDomainItems, groupDomainBySector } from "./domain-status.ts";
 
 const html = readFileSync(new URL("./fixtures/lumiplan-isola-2000.html", import.meta.url), "utf8");
 
@@ -75,7 +76,10 @@ describe("lumiplan-status: real bulletin HTML parsing", () => {
     assert.equal(s.snowBaseCm, 66);
     assert.equal(s.snowSummitCm, 89);
     assert.equal(s.avalancheRisk, "2/5");
-    assert.match(parseUpdatedAtLabel(html) ?? "", /Mis à jour le \d{2}\/\d{2}\/\d{4} à \d{2}:\d{2}/);
+    assert.match(
+      parseUpdatedAtLabel(html) ?? "",
+      /Mis à jour le \d{2}\/\d{2}\/\d{4} à \d{2}:\d{2}/,
+    );
   });
 });
 
@@ -146,7 +150,10 @@ describe("lumiplan-status: mapping to resort.json segments", () => {
     const clairiere = resort.segments.filter((s) => s.name === "Clairière").map((s) => s.id);
     const r = itemLiveStatus({ kind: "piste", segIds: clairiere }, st.segments);
     assert.equal(r.status, "closed");
-    assert.equal(itemLiveStatus({ kind: "lift", segIds: ["w23079743"] }, st.segments).status, "unknown");
+    assert.equal(
+      itemLiveStatus({ kind: "lift", segIds: ["w23079743"] }, st.segments).status,
+      "unknown",
+    );
     assert.equal(itemLiveStatus({ kind: "poi", segIds: [] }, st.segments).status, "unknown");
   });
 
@@ -189,5 +196,131 @@ describe("lumiplan-status: server cache", () => {
     assert.equal(empty.stale, true);
     assert.deepEqual(empty.segments, {});
     resetResortStatusCache();
+  });
+});
+
+describe("lumiplan-status: per-color counts, weather and domain filters", () => {
+  it("extracts exact official counts for each piste color", () => {
+    const expected = {
+      green: { open: 9, total: 9 },
+      blue: { open: 13, total: 20 },
+      red: { open: 9, total: 13 },
+      black: { open: 1, total: 3 },
+    };
+    assert.deepEqual(parseBulletinSummary(html).pistesByDifficulty, expected);
+    assert.deepEqual(buildResortStatus(html).summary.pistesByDifficulty, expected);
+  });
+
+  it("extracts snow, last snowfall, avalanche risk and weather", () => {
+    const s = parseBulletinSummary(html);
+    assert.equal(s.snowBaseCm, 66);
+    assert.equal(s.snowSummitCm, 89);
+    assert.equal(s.avalancheRisk, "2/5");
+    assert.deepEqual(s.conditions, {
+      base: {
+        altitudeM: 2000,
+        quality: "Fraîche",
+        lastSnowfallCm: 3,
+        lastSnowfallDate: "20/12/2026",
+      },
+      summit: {
+        altitudeM: 2603,
+        quality: "Fraîche",
+        lastSnowfallCm: 8,
+        lastSnowfallDate: "20/12/2026",
+      },
+      weather: {
+        altitudeM: 2000,
+        morningC: 0,
+        afternoonC: 8,
+        feelsLikeC: -5,
+        windKmh: 16.7,
+        windDirection: "Nord Ouest",
+      },
+    });
+  });
+
+  it("falls back per missing color without borrowing another color's count", () => {
+    const st = buildResortStatus(html);
+    const official = domainOpenCounts(st);
+    assert.equal(official.fallback, false);
+    assert.deepEqual(official.lifts, { open: 14, total: 17 });
+    assert.deepEqual(official.totalPistes, { open: 32, total: 45 });
+
+    const missingRed = html.replace(
+      /(image\/type\/DOWNHILL_SKIING_RED\.svg"[^>]*>\s*<div[^>]*>\s*<span class="strong">)\s*9(\s*<\/span>)/,
+      "$1$2",
+    );
+    const partial = parseBulletinSummary(missingRed);
+    assert.equal(partial.pistesByDifficulty?.red, undefined);
+    assert.deepEqual(partial.pistesByDifficulty?.black, { open: 1, total: 3 });
+
+    const fallback = domainOpenCounts({ ...st, summary: partial });
+    assert.equal(fallback.fallback, true);
+    assert.deepEqual(fallback.pistes.green, { open: 9, total: 9 });
+    assert.ok(fallback.pistes.red.total > 0);
+    assert.ok(fallback.pistes.red.open <= fallback.pistes.red.total);
+
+    const legacy = domainOpenCounts({
+      ...st,
+      summary: { ...st.summary, pistesByDifficulty: undefined },
+    });
+    assert.equal(legacy.fallback, true);
+    assert.ok(legacy.pistes.green.open > 0);
+
+    const empty = domainOpenCounts(null);
+    assert.equal(empty.available, false);
+    assert.ok(empty.pistes.blue.total > 0);
+    assert.equal(empty.pistes.blue.open, 0);
+  });
+
+  it("combines accent-insensitive search, color, sector and open filters", () => {
+    const st = buildResortStatus(html);
+    const base = { query: "", filter: "all" as const, color: null, openOnly: false, status: st };
+
+    const mene = filterDomainItems({ ...base, query: "MENE" });
+    assert.ok(mene.some((i) => i.name === "Méné"));
+    assert.deepEqual(
+      mene.map((i) => i.id),
+      filterDomainItems({ ...base, query: "méné" }).map((i) => i.id),
+    );
+
+    const lifts = filterDomainItems({ ...base, filter: "lift", query: "tsd6" });
+    assert.ok(lifts.some((i) => i.name === "Valette"));
+    assert.ok(lifts.every((i) => i.kind === "lift"));
+
+    const sector = filterDomainItems({ ...base, filter: "piste", query: "saint sauveur" });
+    assert.ok(sector.some((i) => i.name === "Sistron"));
+
+    const red = filterDomainItems({ ...base, filter: "piste", color: "red", openOnly: true });
+    assert.ok(red.length > 0);
+    assert.ok(
+      red.every(
+        (i) =>
+          i.kind === "piste" &&
+          i.difficulty === "intermediate" &&
+          itemLiveStatus(i, st.segments).status === "open",
+      ),
+    );
+
+    const food = filterDomainItems({ ...base, filter: "food", query: "schuss" });
+    assert.ok(food.some((i) => i.name === "Le Schuss"));
+    assert.equal(filterDomainItems({ ...base, filter: "food", openOnly: true }).length, 0);
+
+    const all = filterDomainItems(base);
+    const groups = groupDomainBySector(all, st);
+    assert.equal(
+      groups.reduce((n, g) => n + g.items.length, 0),
+      catalog.length + pois.length,
+    );
+    for (const name of ["Lombarde", "Pélevos", "Saint-Sauveur"]) {
+      const g = groups.find((x) => x.sector === name);
+      assert.ok(g, name);
+      assert.equal(
+        g.open,
+        g.items.filter((i) => itemLiveStatus(i, st.segments).status === "open").length,
+      );
+    }
+    assert.ok(groupDomainBySector(all, null).length > 1);
   });
 });

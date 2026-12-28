@@ -23,9 +23,36 @@ export type SegmentLiveStatus = {
   hours?: string;
   message?: string;
   grooming?: string;
+  sector?: string;
+};
+
+export type OpenCount = { open: number; total: number };
+export type PisteColor = "green" | "blue" | "red" | "black";
+
+export type SnowConditions = {
+  altitudeM: number | null;
+  quality: string | null;
+  lastSnowfallCm: number | null;
+  lastSnowfallDate: string | null;
+};
+
+export type ResortConditions = {
+  base: SnowConditions;
+  summit: SnowConditions;
+  weather: {
+    altitudeM: number | null;
+    morningC: number | null;
+    afternoonC: number | null;
+    feelsLikeC: number | null;
+    windKmh: number | null;
+    windDirection: string | null;
+  };
 };
 
 export type ResortStatusSummary = {
+  conditions?: ResortConditions;
+  /** Official per-color counts; a missing color lets the client fall back independently. */
+  pistesByDifficulty?: Partial<Record<PisteColor, OpenCount>>;
   liftsOpen: number | null;
   liftsTotal: number | null;
   pistesOpen: number | null;
@@ -180,12 +207,12 @@ export function parseBulletinItems(html: string): BulletinItem[] {
     const block = chunk.slice(m.index!, end);
     const name = clean(/<span class="nom">([\s\S]*?)<\/span>/.exec(block)?.[1]);
     if (!name) continue;
-    const type = /class="poi_type_picto">\s*<img src="image\/type\/([^"]+)\.svg/.exec(block)?.[1] ?? null;
+    const type =
+      /class="poi_type_picto">\s*<img src="image\/type\/([^"]+)\.svg/.exec(block)?.[1] ?? null;
     const icon =
       /image\/etats\/lp_runway_trail_([a-z_]+)\.svg/.exec(block)?.[1]?.toLowerCase() ?? null;
     const groomRaw = /image\/(?:damage|grooming)\/([^"]+)\.svg/.exec(block)?.[1] ?? null;
-    const grooming =
-      groomRaw && !/transparent/i.test(groomRaw) ? groomRaw.toLowerCase() : null;
+    const grooming = groomRaw && !/transparent/i.test(groomRaw) ? groomRaw.toLowerCase() : null;
     const hoursRaw = clean(/<div class="heure">([\s\S]*?)<\/div>/.exec(block)?.[1]);
     const hours = hoursRaw ? hoursRaw.replace(/\s*-\s*/, " - ") : null;
     const message = clean(/<span class="message">([\s\S]*?)<\/span>/.exec(block)?.[1]) || null;
@@ -212,6 +239,75 @@ function countPair(html: string, typeIcon: string): [number | null, number | nul
   return m ? [Number(m[1]), Number(m[2])] : [null, null];
 }
 
+function parseConditions(html: string): ResortConditions | undefined {
+  const start = html.indexOf('class="bloc_meteo"');
+  if (start < 0) return undefined;
+  const end = html.indexOf('class="bloc_pistes_remontees"', start);
+  const block = html.slice(start, end > start ? end : undefined);
+  const cards = block.split('<div class="meteo_card"').slice(1);
+
+  const num = (value: string | undefined | null): number | null => {
+    if (!value) return null;
+    const m = /[-−]?\d+(?:[.,]\d+)?/.exec(value);
+    if (!m) return null;
+    const n = Number(m[0].replace("−", "-").replace(",", "."));
+    return Number.isFinite(n) ? n : null;
+  };
+  const altitude = (card: string | undefined): number | null => {
+    if (!card) return null;
+    const m = /<h2>\s*-\s*(\d+)\s*m\s*<\/h2>/.exec(card);
+    return m ? Number(m[1]) : null;
+  };
+  const entries = (card: string | undefined): string[] =>
+    card
+      ? card
+          .split('<div class="meteo_matin">')
+          .slice(1)
+          .map((e) => e.split('<div class="avalanche">')[0])
+      : [];
+  const span = (entry: string | undefined, cls: string): string => {
+    if (!entry) return "";
+    for (const m of entry.matchAll(/<span class="([^"]*)">([^<]*)<\/span>/g)) {
+      if (m[1] === cls) return clean(m[2]);
+    }
+    return "";
+  };
+  const snow = (title: string): SnowConditions => {
+    const card = cards.find((c) => c.includes('<h2 class="bloc_title_text">' + title + "</h2>"));
+    const es = entries(card);
+    const depth = es.find((e) => e.includes("image/meteo/image_neige.svg"));
+    const last = es.find((e) => e.includes("image/meteo/calendrier_neige.svg"));
+    return {
+      altitudeM: altitude(card),
+      quality: span(depth, "subtext") || null,
+      lastSnowfallCm: num(span(last, "text")),
+      lastSnowfallDate: span(last, "text_italic") || null,
+    };
+  };
+
+  const weatherCard = cards.find((c) =>
+    /image\/meteo\/(?:skyStatus\/|wind\.svg|ressenti\.svg)/.test(c),
+  );
+  const we = entries(weatherCard);
+  const byLabel = (label: string) =>
+    we.find((e) => normalizeName(span(e, "subtext")) === normalizeName(label));
+  const wind = we.find((e) => e.includes("image/meteo/wind.svg"));
+  const direction = we.find((e) => e.includes("image/meteo/windDirection/"));
+
+  return {
+    base: snow("STATION"),
+    summit: snow("ALTITUDE"),
+    weather: {
+      altitudeM: altitude(weatherCard),
+      morningC: num(span(byLabel("Matin"), "text")),
+      afternoonC: num(span(byLabel("Après-midi"), "text")),
+      feelsLikeC: num(span(byLabel("Ressentie") ?? byLabel("Ressenti"), "text")),
+      windKmh: num(span(wind, "subtext") || span(wind, "text")),
+      windDirection: span(direction, "subtext") || null,
+    },
+  };
+}
+
 export function parseBulletinSummary(html: string): ResortStatusSummary {
   const [liftsOpen, liftsTotal] = countPair(html, "LIFTS");
   const [pistesOpen, pistesTotal] = countPair(html, "DOWNHILL_SKIING");
@@ -220,13 +316,32 @@ export function parseBulletinSummary(html: string): ResortStatusSummary {
     const idx = html.indexOf(`<h2 class="bloc_title_text">${title}</h2>`);
     if (idx < 0) return null;
     const slice = html.slice(idx, idx + 2500);
-    const m = /image\/meteo\/image_neige\.svg"[^>]*>\s*<span class="text">\s*(\d+)\s*cm/.exec(slice);
+    const m = /image\/meteo\/image_neige\.svg"[^>]*>\s*<span class="text">\s*(\d+)\s*cm/.exec(
+      slice,
+    );
     return m ? Number(m[1]) : null;
   };
 
-  const av = /class="avalanche_score">\s*<span class="bold">\s*(\d)\s*<\/span>\s*\/\s*(\d)/.exec(html);
+  // Restrict to the summary block: individual piste rows reuse the same color icons.
+  const detailsIdx = html.indexOf('class="bloc_pistes_remontees"');
+  const summaryHtml = detailsIdx >= 0 ? html.slice(0, detailsIdx) : html;
+  const pistesByDifficulty: Partial<Record<PisteColor, OpenCount>> = {};
+  for (const color of ["green", "blue", "red", "black"] as const) {
+    const re = new RegExp(
+      `image/type/DOWNHILL_SKIING_${color.toUpperCase()}\\.svg"[^>]*>\\s*<div[^>]*>\\s*<span class="strong">\\s*(\\d+)\\s*</span>\\s*/\\s*(\\d+)`,
+    );
+    const m = re.exec(summaryHtml);
+    if (m) pistesByDifficulty[color] = { open: Number(m[1]), total: Number(m[2]) };
+  }
+
+  const conditions = parseConditions(html);
+  const av = /class="avalanche_score">\s*<span class="bold">\s*(\d)\s*<\/span>\s*\/\s*(\d)/.exec(
+    html,
+  );
 
   return {
+    ...(conditions ? { conditions } : {}),
+    ...(Object.keys(pistesByDifficulty).length > 0 ? { pistesByDifficulty } : {}),
     liftsOpen,
     liftsTotal,
     pistesOpen,
@@ -294,6 +409,7 @@ export function buildResortStatus(html: string, fetchedAt = new Date()): ResortS
     if (it.hours) entry.hours = it.hours;
     if (it.message) entry.message = it.message;
     if (it.grooming) entry.grooming = it.grooming;
+    if (it.sector) entry.sector = it.sector;
     segments[match.id] = entry;
   }
   return {

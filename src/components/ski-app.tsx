@@ -90,6 +90,9 @@ import {
   useResortStatus,
 } from "@/lib/resort-status-client";
 import { StatusBadge } from "@/components/status-badge";
+import { DomainOverview } from "@/components/domain-overview";
+import { filterDomainItems, groupDomainBySector } from "@/lib/domain-status";
+import type { PisteColor } from "@/lib/lumiplan-status";
 
 type GpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
@@ -250,6 +253,11 @@ export function SkiApp() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [domainFilter, setDomainFilter] = useState<DomainFilter>("all");
+  const [domainQuery, setDomainQuery] = useState("");
+  const [domainColor, setDomainColor] = useState<PisteColor | null>(null);
+  const [domainOpenOnly, setDomainOpenOnly] = useState(false);
+  const domainSearchRef = useRef<HTMLInputElement>(null);
+  const domainListRef = useRef<HTMLDivElement>(null);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const focusSeq = useRef(0);
 
@@ -777,9 +785,19 @@ export function SkiApp() {
     return searchCatalogItems(searchQuery, "all").slice(0, 8);
   }, [searchQuery]);
 
-  const domainResults = useMemo(
-    () => searchCatalogItems(searchQuery, domainFilter),
-    [searchQuery, domainFilter],
+  const domainGroups = useMemo(
+    () =>
+      groupDomainBySector(
+        filterDomainItems({
+          query: domainQuery,
+          filter: domainFilter,
+          color: domainColor,
+          openOnly: domainOpenOnly,
+          status: resortStatus,
+        }),
+        resortStatus,
+      ),
+    [domainQuery, domainFilter, domainColor, domainOpenOnly, resortStatus],
   );
 
   // Friends dots on map (all peers with a known position — NEVER deleted after 15s!)
@@ -1230,60 +1248,170 @@ export function SkiApp() {
         {sheet?.kind === "domain" && (
           <div
             style={domainSheetDrag.dragStyle}
-            className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+            className="pointer-events-auto mx-auto flex max-h-[80dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
           >
             <div
               {...domainSheetDrag.dragHandlers}
-              className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+              className="shrink-0 cursor-grab touch-none select-none px-4 pt-2.5 pb-0 active:cursor-grabbing"
             >
-              <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="font-display text-xl font-bold text-slate-950">
+              <div className="mx-auto mb-2 h-1.5 w-11 rounded-full bg-slate-300" />
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-display text-xl leading-tight font-bold text-slate-950">
                     Domaine d&apos;Isola 2000
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Appuie sur une piste, remontée ou resto pour zoomer dessus
+                    Appuie sur un élément pour zoomer dessus
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSheet(null)}
                   aria-label="Fermer"
-                  className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-slate-600"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600"
                 >
                   <X className="size-5" />
                 </button>
               </div>
-
-              {/* Filter Chips */}
-              <div className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto pb-1">
-                {(
-                  [
-                    { id: "all", label: "Tout" },
-                    { id: "lift", label: "Remontées (19)" },
-                    { id: "piste", label: "Pistes" },
-                    { id: "food", label: "Restos & Snacks" },
-                  ] as { id: DomainFilter; label: string }[]
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setDomainFilter(f.id)}
-                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                      domainFilter === f.id
-                        ? "bg-[#0b1f3a] text-white"
-                        : "bg-slate-100 text-slate-700"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
             </div>
 
-            <div className="flex-1 space-y-1.5 overflow-y-auto px-4 pb-5">
-              {domainResults.map((item) => {
+            <div
+              ref={domainListRef}
+              className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-5"
+            >
+              <DomainOverview
+                status={resortStatus}
+                filter={domainFilter}
+                color={domainColor}
+                onColor={(color) => {
+                  if (domainColor === color) {
+                    setDomainColor(null);
+                  } else {
+                    setDomainColor(color);
+                    setDomainFilter("piste");
+                  }
+                  domainListRef.current?.scrollTo({ top: 0 });
+                }}
+                onFilter={(filter) => {
+                  const active =
+                    domainFilter === filter && (filter === "lift" || domainColor === null);
+                  setDomainColor(null);
+                  setDomainFilter(active ? "all" : filter);
+                  domainListRef.current?.scrollTo({ top: 0 });
+                }}
+              />
+
+              <div
+                ref={(el) => {
+                  if (el) {
+                    el.parentElement?.style.setProperty("--domain-controls-height", el.offsetHeight + "px");
+                  }
+                }}
+                className="sticky top-0 z-20 -mx-4 bg-white px-4 pt-2 pb-1.5"
+              >
+                <div className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 focus-within:border-sky-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-sky-100">
+                  <Search className="size-4 shrink-0 text-slate-400" />
+                  <input
+                    ref={domainSearchRef}
+                    type="text"
+                    enterKeyHint="search"
+                    autoComplete="off"
+                    value={domainQuery}
+                    onChange={(e) => setDomainQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    placeholder="Rechercher une piste, remontée, resto..."
+                    aria-label="Rechercher dans le domaine"
+                    className="h-full min-w-0 flex-1 bg-transparent text-sm font-medium text-[#0b1f3a] outline-none placeholder:text-slate-400"
+                  />
+                  {domainQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDomainQuery("");
+                        domainSearchRef.current?.focus();
+                      }}
+                      aria-label="Effacer la recherche du domaine"
+                      className="flex size-7 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-600"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: "all", label: "Tout" },
+                      { id: "lift", label: "Remontées" },
+                      { id: "piste", label: "Pistes" },
+                      { id: "food", label: "Restos & Snacks" },
+                    ] as { id: DomainFilter; label: string }[]
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      aria-pressed={domainFilter === f.id}
+                      onClick={() => {
+                        setDomainFilter(f.id);
+                        setDomainColor(null);
+                        if (f.id === "food") setDomainOpenOnly(false);
+                      }}
+                      className={`shrink-0 rounded-full px-2.5 py-1.5 text-[11px] leading-none font-semibold whitespace-nowrap transition ${
+                        domainFilter === f.id
+                          ? "bg-[#0b1f3a] text-white"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    aria-pressed={domainOpenOnly}
+                    title="Afficher uniquement les pistes et remontées ouvertes"
+                    onClick={() => {
+                      const next = !domainOpenOnly;
+                      setDomainOpenOnly(next);
+                      if (next && domainFilter === "food") setDomainFilter("all");
+                    }}
+                    className={`ml-auto flex shrink-0 items-center gap-1 rounded-full border px-2 py-1.5 text-[11px] leading-none font-semibold whitespace-nowrap transition ${
+                      domainOpenOnly
+                        ? "border-green-600 bg-green-600 text-white"
+                        : "border-green-200 bg-green-50 text-green-800"
+                    }`}
+                  >
+                    <span
+                      className={`size-1.5 rounded-full ${domainOpenOnly ? "bg-white" : "bg-green-600"}`}
+                      aria-hidden="true"
+                    />
+                    Ouvertes
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {domainGroups.map((group) => (
+                  <section key={group.sector} aria-label={group.sector}>
+                    <h3
+                      style={{ top: "var(--domain-controls-height, 90px)" }}
+                      className="sticky z-10 flex items-center justify-between gap-2 bg-white px-1 py-1.5 text-xs font-bold text-[#0b1f3a]"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="h-3.5 w-1 shrink-0 rounded-full bg-sky-500" />
+                        <span className="truncate">{group.sector}</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] font-medium text-slate-500 tabular-nums">
+                        {group.total > 0
+                          ? resortStatus && Object.keys(resortStatus.segments).length > 0
+                            ? `${group.open}/${group.total} ouvertes`
+                            : `${group.items.length} éléments`
+                          : `${group.items.length} ${group.items.length > 1 ? "lieux" : "lieu"}`}
+                      </span>
+                    </h3>
+                    <div className="space-y-1.5">
+                      {group.items.map((item) => {
                 const spec = item.kind === "lift" ? liftSpecFor(item.segIds) : null;
                 return (
                   <button
@@ -1320,10 +1448,9 @@ export function SkiApp() {
                                 spec?.seatsLabel,
                                 spec?.verticalM ? `+${spec.verticalM} m` : null,
                                 spec?.speedMps ? `${spec.speedMps.toString().replace(".", ",")} m/s` : null,
-                                spec?.sector,
                               ]
                                 .filter(Boolean)
-                                .join(" · ")
+                                .join(" · ") || "Remontée"
                             : item.kind === "piste"
                               ? `${diffLabel(item.difficulty)} · ${formatKm(item.lengthM)}${
                                   item.top > item.base ? ` · -${Math.round(item.top - item.base)} m` : ""
@@ -1339,7 +1466,28 @@ export function SkiApp() {
                     )}
                   </button>
                 );
-              })}
+                      })}
+                    </div>
+                  </section>
+                ))}
+                {domainGroups.length === 0 && (
+                  <div className="px-3 py-6 text-center text-sm text-slate-500">
+                    <p>Aucun résultat dans le domaine.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDomainQuery("");
+                        setDomainFilter("all");
+                        setDomainColor(null);
+                        setDomainOpenOnly(false);
+                      }}
+                      className="mt-2 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-[#0b1f3a]"
+                    >
+                      Réinitialiser les filtres
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1517,6 +1665,9 @@ export function SkiApp() {
                 type="button"
                 onClick={() => {
                   setDomainFilter("all");
+                  setDomainColor(null);
+                  setDomainQuery("");
+                  setDomainOpenOnly(false);
                   setSheet({ kind: "domain" });
                 }}
                 className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left"
