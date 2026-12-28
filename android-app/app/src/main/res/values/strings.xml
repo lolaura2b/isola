@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Isola Piste</string>
+    <string name="notif_channel_name">Suivi GPS Isola Piste</string>
+    <string name="notif_channel_desc">Maintient le suivi GPS actif écran verrouillé sur les pistes d’Isola 2000</string>
+    <string name="notif_title">Isola Piste</string>
+    <string name="notif_text_default">Suivi GPS actif</string>
+    <string name="notif_action_stop">Arrêter</string>
+</resources>

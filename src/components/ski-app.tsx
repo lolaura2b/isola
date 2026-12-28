@@ -71,6 +71,7 @@ import {
   poiLabel,
 } from "@/lib/ski";
 import { useSkiSession } from "@/lib/use-ski-session";
+import { getIsolaNative } from "@/lib/native-bridge";
 
 type GpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
@@ -308,6 +309,28 @@ export function SkiApp() {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   }, []);
+
+  // Optional native Android ForegroundService bridge (no-op in normal browsers)
+  const isNativeAndroid = Boolean(getIsolaNative());
+  useEffect(() => {
+    const native = getIsolaNative();
+    if (!native) return;
+    if (native.isTrackingEnabled?.()) {
+      setGpsEnabled(true);
+    }
+    window.__isolaNativeTrackingState = (active: boolean) => {
+      setGpsEnabled(active);
+    };
+    return () => {
+      delete window.__isolaNativeTrackingState;
+    };
+  }, []);
+
+  useEffect(() => {
+    const native = getIsolaNative();
+    if (!native) return;
+    native.setTrackingEnabled?.(gpsEnabled);
+  }, [gpsEnabled]);
 
   // Resilient GPS watcher (never dies permanently on temporary mountain timeouts)
   useEffect(() => {
@@ -1262,7 +1285,9 @@ export function SkiApp() {
                   </button>
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                  Astuce navigateur : sur smartphone, le GPS web se met en pause si l&apos;écran est verrouillé longtemps. Garde l&apos;app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position.
+                  {isNativeAndroid
+                    ? "Appli native Android active : le suivi GPS continue même écran verrouillé (icône Isola Piste visible en haut de l'écran)."
+                    : "Astuce navigateur : sur smartphone, le GPS web se met en pause si l'écran est verrouillé longtemps. Garde l'app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position."}
                 </p>
               </div>
 
