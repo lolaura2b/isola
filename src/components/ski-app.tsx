@@ -84,6 +84,12 @@ import {
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 import { useSkiSession } from "@/lib/use-ski-session";
 import { getIsolaNative } from "@/lib/native-bridge";
+import {
+  closedSegmentIdsOf,
+  itemLiveStatus,
+  useResortStatus,
+} from "@/lib/resort-status-client";
+import { StatusBadge } from "@/components/status-badge";
 
 type GpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
@@ -281,6 +287,13 @@ export function SkiApp() {
   const [skierLevel, setSkierLevel] = useState<SkierLevel>("all");
   const [routePlan, setRoutePlan] = useState<RoutePlan | null>(null);
   const [useAltRoute, setUseAltRoute] = useState(false);
+  const [avoidClosed, setAvoidClosed] = useState(true);
+  const resortStatus = useResortStatus();
+  const closedSegmentIds = useMemo(
+    () => closedSegmentIdsOf(resortStatus?.segments),
+    [resortStatus],
+  );
+  const closedKey = useMemo(() => [...closedSegmentIds].sort().join(","), [closedSegmentIds]);
 
   // Incoming Ping Toast
   const [pingToast, setPingToast] = useState<SessionPing | null>(null);
@@ -557,7 +570,11 @@ export function SkiApp() {
     const fromLat = routeStart.kind === "gps" ? userOrigin.lat : routeStart.lat;
     const toLon = routeEnd.kind === "gps" ? userOrigin.lon : routeEnd.lon;
     const toLat = routeEnd.kind === "gps" ? userOrigin.lat : routeEnd.lat;
-    const plan = planRoute(fromLon, fromLat, toLon, toLat, { level: skierLevel });
+    const plan = planRoute(fromLon, fromLat, toLon, toLat, {
+      level: skierLevel,
+      closedSegmentIds,
+      avoidClosed,
+    });
     setRoutePlan(plan);
     if (isNewRoute) {
       lastFocusedRouteKeyRef.current = routeKey;
@@ -567,7 +584,8 @@ export function SkiApp() {
         if (b) triggerFocus({ bounds: b, bottomPad: 140 });
       }
     }
-  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus, closedKey, avoidClosed]);
 
   const selectCatalogItem = useCallback(
     (item: CatalogItem) => {
@@ -877,6 +895,7 @@ export function SkiApp() {
         buddies={buddyDots}
         pings={activeMapPings}
         routeLine={activeLeg?.line ?? null}
+        closedSegIds={closedSegmentIds}
         selectedSegIds={selectedSegIds}
         selectedPoiId={selectedPoiId}
         focusRequest={focusRequest}
@@ -989,7 +1008,11 @@ export function SkiApp() {
                         </div>
                       </div>
                     </div>
-                    <span className="shrink-0 text-[11px] font-semibold text-[#0ea5e9]">Zoomer</span>
+                    {resortStatus && item.kind !== "poi" ? (
+                      <StatusBadge status={itemLiveStatus(item, resortStatus.segments).status} size="sm" />
+                    ) : (
+                      <span className="shrink-0 text-[11px] font-semibold text-[#0ea5e9]">Zoomer</span>
+                    )}
                   </button>
                 );
               })}
@@ -1127,6 +1150,11 @@ export function SkiApp() {
             onSwap={handleSwapRoute}
             onLevelChange={setSkierLevel}
             onToggleAlt={() => setUseAltRoute((v) => !v)}
+            resortStatus={resortStatus}
+            avoidClosed={avoidClosed}
+            hasClosures={closedSegmentIds.size > 0}
+            onToggleAvoidClosed={() => setAvoidClosed((v) => !v)}
+            onIncludeClosed={() => setAvoidClosed(false)}
             onClose={() => {
               setRouteOpen(false);
               setRouteEnd(null);
@@ -1145,6 +1173,7 @@ export function SkiApp() {
             onRouteTo={handleRouteToItem}
             onStartFrom={handleStartFromItem}
             onSelectItem={selectCatalogItem}
+            resortStatus={resortStatus}
             onPingHere={async (item) => {
               const kind: QuickPingKind = isFoodPoi(item) ? "resto" : "meet";
               const label = isFoodPoi(item)
@@ -1192,6 +1221,7 @@ export function SkiApp() {
               onRenameLocal={handleRenameLocal}
               onLocateFriend={locateMember}
               onInspectFeature={selectCatalogItem}
+              closedSegmentIds={closedSegmentIds}
               onClose={() => setSheet(null)}
             />
           );
@@ -1302,7 +1332,11 @@ export function SkiApp() {
                         </div>
                       </div>
                     </div>
-                    <Compass className="size-4 shrink-0 text-slate-400" />
+                    {resortStatus && item.kind !== "poi" ? (
+                      <StatusBadge status={itemLiveStatus(item, resortStatus.segments).status} size="sm" />
+                    ) : (
+                      <Compass className="size-4 shrink-0 text-slate-400" />
+                    )}
                   </button>
                 );
               })}

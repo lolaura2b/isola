@@ -23,6 +23,12 @@ import {
   servedPistesOfLift,
 } from "@/lib/domain-helpers";
 import type { CatalogItem } from "@/lib/network";
+import {
+  groomingLabel,
+  itemLiveStatus,
+  type ResortStatusPayload,
+} from "@/lib/resort-status-client";
+import { StatusBadge, StatusDot } from "@/components/status-badge";
 import { diffBarClass, diffLabel, liftLabel, poiLabel } from "@/lib/ski";
 
 export type DetailSnapState = "collapsed" | "peek" | "expanded";
@@ -36,6 +42,7 @@ export function DetailSheet({
   onSelectItem,
   onPingHere,
   onSnapChange,
+  resortStatus,
 }: {
   item: CatalogItem;
   inSession: boolean;
@@ -45,6 +52,7 @@ export function DetailSheet({
   onSelectItem: (item: CatalogItem) => void;
   onPingHere?: (item: CatalogItem) => void;
   onSnapChange?: (snap: DetailSnapState) => void;
+  resortStatus?: ResortStatusPayload | null;
 }) {
   const [snap, setSnap] = useState<DetailSnapState>("peek");
   const [dragDeltaY, setDragDeltaY] = useState(0);
@@ -73,6 +81,11 @@ export function DetailSheet({
   const baseEle = spec?.baseEleM ?? (item.base > 0 ? Math.round(item.base) : null);
   const topEle = spec?.topEleM ?? (item.top > 0 ? Math.round(item.top) : null);
   const isFood = isFoodPoi(item);
+  const live =
+    item.kind === "poi" || !resortStatus
+      ? null
+      : itemLiveStatus(item, resortStatus.segments);
+  const liveGrooming = live?.info ? groomingLabel(live.info.grooming) : null;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Don't hijack taps on interactive controls inside the header
@@ -176,6 +189,7 @@ export function DetailSheet({
                   {spec.sector}
                 </span>
               )}
+              {live && <StatusBadge status={live.status} />}
               {allSegIds.length > 1 && (
                 <span className="rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[10px] font-semibold text-[#475b74]">
                   {allSegIds.length} tronçons
@@ -261,6 +275,29 @@ export function DetailSheet({
               </button>
             )}
           </div>
+
+          {live && (live.info?.hours || live.info?.message || liveGrooming || resortStatus?.stale) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              {live.info?.hours && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[#475b74]">
+                  <Clock className="size-3 text-[#0ea5e9]" />
+                  {live.info.hours}
+                </span>
+              )}
+              {liveGrooming && (
+                <span className="rounded-full bg-[#f4f8fc] px-2 py-0.5 text-[#475b74]">{liveGrooming}</span>
+              )}
+              {live.info?.message && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#fde68a] bg-[#fef3c7] px-2 py-0.5 font-bold text-[#b45309]">
+                  <span aria-hidden>⚠️</span>
+                  {live.info.message}
+                </span>
+              )}
+              {resortStatus?.stale && (
+                <span className="text-[10px] font-medium text-[#94a3b8]">Dernier état connu</span>
+              )}
+            </div>
+          )}
 
           {/* Hint bar in peek mode to expand full specs */}
           {snap === "peek" && (
@@ -363,6 +400,9 @@ export function DetailSheet({
                       >
                         <span className={`size-2 rounded-full ${diffBarClass(piste.difficulty)}`} />
                         {piste.name}
+                        {resortStatus && (
+                          <StatusDot status={itemLiveStatus(piste, resortStatus.segments).status} className="size-2" />
+                        )}
                       </button>
                     ))}
                   </div>

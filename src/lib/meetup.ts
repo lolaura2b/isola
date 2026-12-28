@@ -5,6 +5,7 @@ import {
   planRoute,
   resort,
   type RouteLeg,
+  type RouteOptions,
   type SkierLevel,
 } from "./network.ts";
 
@@ -110,14 +111,15 @@ export function findMidpointMeetups(
   friendPos: { lon: number; lat: number },
   level: SkierLevel = "all",
   limit = 3,
+  routeOptions?: Pick<RouteOptions, "closedSegmentIds" | "avoidClosed">,
 ): MeetupRecommendation[] {
   const candidates = meetupCandidates();
   const scored: MeetupRecommendation[] = [];
 
   for (const spot of candidates) {
-    const userPlan = planRoute(userPos.lon, userPos.lat, spot.lon, spot.lat, { level });
+    const userPlan = planRoute(userPos.lon, userPos.lat, spot.lon, spot.lat, { ...routeOptions, level });
     if (!userPlan.ok) continue;
-    const friendPlan = planRoute(friendPos.lon, friendPos.lat, spot.lon, spot.lat, { level });
+    const friendPlan = planRoute(friendPos.lon, friendPos.lat, spot.lon, spot.lat, { ...routeOptions, level });
     if (!friendPlan.ok) continue;
 
     const userSeconds = Math.round(userPlan.seconds);

@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApiResortStatusRouteImport } from './routes/api/resort-status'
 import { Route as ApiRtcRouteImport } from './routes/api/rtc'
 import { Route as ApiSessionsRouteImport } from './routes/api/sessions'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiResortStatusRoute = ApiResortStatusRouteImport.update({
+  id: '/api/resort-status',
+  path: '/api/resort-status',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiRtcRoute = ApiRtcRouteImport.update({
@@ -31,30 +37,34 @@ const ApiSessionsRoute = ApiSessionsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/api/resort-status': typeof ApiResortStatusRoute
   '/api/rtc': typeof ApiRtcRoute
   '/api/sessions': typeof ApiSessionsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/api/resort-status': typeof ApiResortStatusRoute
   '/api/rtc': typeof ApiRtcRoute
   '/api/sessions': typeof ApiSessionsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/api/resort-status': typeof ApiResortStatusRoute
   '/api/rtc': typeof ApiRtcRoute
   '/api/sessions': typeof ApiSessionsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/rtc' | '/api/sessions'
+  fullPaths: '/' | '/api/resort-status' | '/api/rtc' | '/api/sessions'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/rtc' | '/api/sessions'
-  id: '__root__' | '/' | '/api/rtc' | '/api/sessions'
+  to: '/' | '/api/resort-status' | '/api/rtc' | '/api/sessions'
+  id: '__root__' | '/' | '/api/resort-status' | '/api/rtc' | '/api/sessions'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApiResortStatusRoute: typeof ApiResortStatusRoute
   ApiRtcRoute: typeof ApiRtcRoute
   ApiSessionsRoute: typeof ApiSessionsRoute
 }
@@ -66,6 +76,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/resort-status': {
+      id: '/api/resort-status'
+      path: '/api/resort-status'
+      fullPath: '/api/resort-status'
+      preLoaderRoute: typeof ApiResortStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/rtc': {
@@ -87,6 +104,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApiResortStatusRoute: ApiResortStatusRoute,
   ApiRtcRoute: ApiRtcRoute,
   ApiSessionsRoute: ApiSessionsRoute,
 }

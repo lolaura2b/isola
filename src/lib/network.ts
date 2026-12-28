@@ -6,7 +6,18 @@ export type Difficulty = "novice" | "easy" | "intermediate" | "advanced" | "free
 export type Kind = "piste" | "lift" | "link";
 export type Dir = "forward" | "reverse" | "both";
 export type SkierLevel = "all" | "no_black" | "easy";
-export type RouteOptions = { level?: SkierLevel; maxStartDist?: number; maxGoalDist?: number };
+export type RouteOptions = {
+  level?: SkierLevel;
+  maxStartDist?: number;
+  maxGoalDist?: number;
+  /** Segment ids whose live status is "closed" (official Lumiplan bulletin). */
+  closedSegmentIds?: ReadonlySet<string>;
+  /** Default true: closed segments are excluded from the route. */
+  avoidClosed?: boolean;
+};
+
+export const CLOSED_ROUTE_REASON =
+  "Aucun itinéraire 100 % ouvert trouvé (remontées/pistes fermées)";
 
 export type Segment = {
   id: string;
@@ -84,7 +95,7 @@ export type RouteLeg = {
 
 export type RoutePlan =
   | ({ ok: true; alt: RouteLeg | null } & RouteLeg)
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; blockedByClosures?: boolean };
 
 export type Match = {
   segId: string;
@@ -528,12 +539,19 @@ export function departureOf(item: CatalogItem): { lon: number; lat: number; labe
 
 type Snap = { prep: Prep; dist: number; along: number; lon: number; lat: number };
 
-function snap(lon: number, lat: number, maxDist: number, level: SkierLevel = "all"): Snap | null {
+function snap(
+  lon: number,
+  lat: number,
+  maxDist: number,
+  level: SkierLevel = "all",
+  closed: ReadonlySet<string> | null = null,
+): Snap | null {
   const { preps } = graph();
   let best: Snap | null = null;
   for (const prep of preps) {
     if (prep.pts.length < 2) continue;
     if (!isSegmentAllowedForLevel(prep.seg, level)) continue;
+    if (closed && closed.has(prep.seg.id)) continue;
     const hit = projectOn(prep.pts, lon, lat);
     if (hit.dist > maxDist) continue;
     if (!best || hit.dist < best.dist) {
@@ -564,6 +582,7 @@ function dijkstra(
   dst: string,
   penalty: (edge: Edge) => number,
   level: SkierLevel = "all",
+  closed: ReadonlySet<string> | null = null,
 ): PathEdge[] | null {
   if (src === dst) return [];
   const dist = new Map<string, number>([[src, 0]]);
@@ -588,6 +607,7 @@ function dijkstra(
     for (const edge of adj.get(best) ?? []) {
       const seg = byId.get(edge.segId);
       if (seg && !isSegmentAllowedForLevel(seg, level)) continue;
+      if (closed && closed.has(edge.segId)) continue;
       const nd = bestD + edge.seconds * penalty(edge);
       if (nd < (dist.get(edge.to) ?? Infinity)) {
         dist.set(edge.to, nd);
@@ -654,11 +674,30 @@ export function planRoute(
   toLat: number,
   options?: RouteOptions,
 ): RoutePlan {
+  const closedIds = options?.closedSegmentIds;
+  const avoidClosed = (options?.avoidClosed ?? true) && !!closedIds && closedIds.size > 0;
+  if (!avoidClosed) return planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
+  const plan = planRouteCore(fromLon, fromLat, toLon, toLat, options, closedIds!);
+  if (plan.ok) return plan;
+  // Only blame closures when a route exists once closed segments are allowed again.
+  const relaxed = planRouteCore(fromLon, fromLat, toLon, toLat, options, null);
+  if (relaxed.ok) return { ok: false, reason: CLOSED_ROUTE_REASON, blockedByClosures: true };
+  return plan;
+}
+
+function planRouteCore(
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  options: RouteOptions | undefined,
+  closed: ReadonlySet<string> | null,
+): RoutePlan {
   const level: SkierLevel = options?.level ?? "all";
   const maxStartDist = options?.maxStartDist ?? 460;
   const maxGoalDist = options?.maxGoalDist ?? 460;
-  const start = snap(fromLon, fromLat, maxStartDist, level);
-  const goal = snap(toLon, toLat, maxGoalDist, level);
+  const start = snap(fromLon, fromLat, maxStartDist, level, closed);
+  const goal = snap(toLon, toLat, maxGoalDist, level, closed);
   if (!start) {
     if (level !== "all" && snap(fromLon, fromLat, maxStartDist, "all")) {
       return {
@@ -778,7 +817,7 @@ export function planRoute(
     if (src === dst) {
       return { ok: true, steps: [], distanceM: 0, seconds: 0, line: [], alt: null };
     }
-    const primaryEdges = dijkstra(adj, src, dst, () => 1, level);
+    const primaryEdges = dijkstra(adj, src, dst, () => 1, level, closed);
     if (!primaryEdges) {
       const reason =
         level === "easy"
@@ -797,7 +836,7 @@ export function planRoute(
     );
     let alt: RouteLeg | null = null;
     if (usedLifts.size > 0) {
-      const altEdges = dijkstra(adj, src, dst, (e) => (usedLifts.has(e.segId) ? 6 : 1), level);
+      const altEdges = dijkstra(adj, src, dst, (e) => (usedLifts.has(e.segId) ? 6 : 1), level, closed);
       if (altEdges) {
         const folded = collapse(altEdges);
         if (signature(folded.steps) !== signature(primary.steps) && folded.steps.length > 0) {
