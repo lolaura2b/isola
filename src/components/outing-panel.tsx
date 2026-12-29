@@ -7,10 +7,10 @@ import {
   ChevronRight,
   Download,
   Gauge,
-  LocateFixed,
   Pause,
   Play,
   Route,
+  Share2,
   Square,
   Timer,
   Trash2,
@@ -33,6 +33,16 @@ import {
   type OutingRecap,
   type RecapFeature,
 } from "@/lib/outings";
+import { getIsolaNative } from "@/lib/native-bridge";
+import { renderRecapImage } from "@/lib/recap-image";
+import {
+  downloadFile,
+  recapShareLabel,
+  recapShareMode,
+  recapText,
+  shareRecap,
+  type RecapShareMode,
+} from "@/lib/recap-share";
 import { diffLabel, liftLabel } from "@/lib/ski";
 
 const PISTE_COLOR: Record<string, string> = {
@@ -48,32 +58,42 @@ const colorOf = (d: Difficulty | null) => (d && PISTE_COLOR[d]) || "#64748b";
 const dur = (ms: number) => formatDuration(ms / 1000);
 const plural = (n: number, one: string, many: string) => n + " " + (n > 1 ? many : one);
 
-function downloadRecap(r: OutingRecap) {
-  const lines = [
-    "Isola Piste — Récapitulatif de sortie",
-    "Date : " + formatDayDate(r.day),
-    "Distance skiée : " + formatKm(r.distanceM),
-    "Dénivelé descendu : " + formatMeters(r.downM),
-    "Dénivelé monté en remontée : " + formatMeters(r.upM),
-    "Vitesse max : " + formatKmh(r.maxMps) + " km/h",
-    "Temps de ski : " + dur(r.movingMs),
-    "Temps total : " + dur(r.totalMs),
-    "Descentes : " + r.descents,
-    "",
-    "Pistes :",
-    ...r.pistes.map((p) => "- " + p.name + " (" + diffLabel(p.difficulty) + ") ×" + p.count),
-    "",
-    "Remontées :",
-    ...r.lifts.map((l) => "- " + liftLabel(l.aerialway) + " " + l.name + " ×" + l.count),
-  ];
-  const url = URL.createObjectURL(
-    new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" }),
+function ShareRecapButton({ r, hours }: { r: OutingRecap; hours: string }) {
+  const [mode, setMode] = useState<RecapShareMode>("native-image");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setMode(recapShareMode(getIsolaNative(), navigator));
+  }, []);
+  const onClick = async () => {
+    setFailed(false);
+    const res = await shareRecap(r, {
+      native: getIsolaNative(),
+      nav: navigator,
+      image: () => renderRecapImage(r, hours),
+      download: downloadFile,
+    });
+    if (res === "failed") setFailed(true);
+  };
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => void onClick()}
+        className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#0ea5e9] text-base font-bold text-white active:scale-[0.98]"
+      >
+        {mode === "download" ? <Download className="size-5" /> : <Share2 className="size-5" />}
+        {recapShareLabel(mode)}
+      </button>
+      {failed && (
+        <div className="mt-2 rounded-2xl bg-slate-50 p-3">
+          <p className="text-sm font-semibold text-slate-700">Copie ton récap ici :</p>
+          <pre className="mt-1 font-sans text-sm whitespace-pre-wrap text-slate-600 select-all">
+            {recapText(r)}
+          </pre>
+        </div>
+      )}
+    </div>
   );
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "isola-piste-" + r.day + ".txt";
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function Tile({
@@ -286,7 +306,7 @@ function RecapView({
           type="button"
           onClick={onBack}
           aria-label="Retour"
-          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[#0b1f3a] active:scale-95"
+          className="flex size-12 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[#0b1f3a] active:scale-95"
         >
           <ArrowLeft className="size-5" />
         </button>
@@ -347,6 +367,8 @@ function RecapView({
         />
       </div>
 
+      <ShareRecapButton r={r} hours={formatClock(day.startedAt) + " – " + formatClock(end)} />
+
       <FeatureList
         title="Pistes faites"
         kind="piste"
@@ -383,22 +405,13 @@ function RecapView({
           </div>
         </div>
       ) : (
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => downloadRecap(r)}
-            className="flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 text-sm font-semibold text-slate-700"
-          >
-            <Download className="size-4" /> Télécharger
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirm(true)}
-            className="flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-red-100 text-sm font-semibold text-red-600"
-          >
-            <Trash2 className="size-4" /> Supprimer
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setConfirm(true)}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold text-red-600"
+        >
+          <Trash2 className="size-4" /> Supprimer cette journée
+        </button>
       )}
     </div>
   );
@@ -506,7 +519,7 @@ function HistoryView({
                   type="button"
                   onClick={() => setConfirm(confirm === r.day ? null : r.day)}
                   aria-label={"Supprimer " + formatDayDate(r.day)}
-                  className="flex size-11 shrink-0 items-center justify-center text-slate-400 active:text-red-600"
+                  className="flex size-12 shrink-0 items-center justify-center text-slate-400 active:text-red-600"
                 >
                   <Trash2 className="size-4" />
                 </button>
@@ -517,7 +530,7 @@ function HistoryView({
                   <button
                     type="button"
                     onClick={() => setConfirm(null)}
-                    className="h-10 rounded-xl bg-slate-100 px-3 text-sm font-semibold text-slate-700"
+                    className="h-12 rounded-xl bg-slate-100 px-5 text-sm font-semibold text-slate-700"
                   >
                     Non
                   </button>
@@ -527,7 +540,7 @@ function HistoryView({
                       setConfirm(null);
                       onDelete(r.day);
                     }}
-                    className="h-10 rounded-xl bg-red-600 px-3 text-sm font-semibold text-white"
+                    className="h-12 rounded-xl bg-red-600 px-5 text-sm font-semibold text-white"
                   >
                     Oui
                   </button>
@@ -551,9 +564,7 @@ export function OutingPanel({
   onPause,
   onFinish,
   onDelete,
-  onEnableGps,
   onExpand,
-  children,
 }: {
   journal: OutingJournal;
   today: OutingDay | null;
@@ -564,9 +575,7 @@ export function OutingPanel({
   onPause: () => void;
   onFinish: () => void;
   onDelete: (day: string) => void;
-  onEnableGps: () => void;
   onExpand?: (expanded: boolean) => void;
-  children?: ReactNode;
 }) {
   const [tab, setTab] = useState<"today" | "history">("today");
   const [openDay, setOpenDay] = useState<string | null>(null);
@@ -603,7 +612,7 @@ export function OutingPanel({
   const status = today?.status;
 
   return (
-    <div ref={rootRef} className="space-y-3">
+    <div ref={rootRef} className="space-y-2.5">
       <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1" role="tablist">
         {(
           [
@@ -618,7 +627,7 @@ export function OutingPanel({
             aria-selected={tab === id}
             onClick={() => setTab(id)}
             className={
-              "h-11 rounded-xl text-sm font-bold transition " +
+              "h-12 rounded-xl text-[15px] font-bold transition " +
               (tab === id ? "bg-white text-[#0b1f3a] shadow-sm" : "text-slate-500")
             }
           >
@@ -639,8 +648,8 @@ export function OutingPanel({
                   (status === "paused" ? "bg-[#475b74]" : "bg-[#0b1f3a]")
                 }
               >
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-xs font-bold">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                  <span className="flex items-center gap-2 text-sm font-bold">
                     <span
                       className={
                         "size-2.5 rounded-full " +
@@ -657,79 +666,69 @@ export function OutingPanel({
                         ? "Sortie en pause"
                         : "Sortie terminée"}
                   </span>
-                  <span className="text-xs text-slate-300">
-                    depuis {formatClock(today.startedAt)}
-                  </span>
+                  {status === "paused" && inSession ? (
+                    <span className="text-sm font-medium text-amber-200">
+                      Tes amis te voient toujours
+                    </span>
+                  ) : (
+                    <span className="text-sm text-slate-300">
+                      depuis {formatClock(today.startedAt)}
+                    </span>
+                  )}
                 </div>
-                <div className="mt-2 flex items-end justify-between">
-                  <div>
-                    <div className="font-display text-5xl leading-none font-bold">
+                <div className="mt-2 flex items-end justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-display text-[52px] leading-[1.05] font-bold whitespace-nowrap">
                       {formatKm(r.distanceM)}
                     </div>
-                    <div className="mt-1 text-xs font-semibold text-[#7dd3fc]">
+                    <div className="text-sm font-semibold text-[#7dd3fc]">
                       skiés aujourd&apos;hui
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-display text-2xl leading-none font-bold">
+                  <div className="shrink-0 text-right">
+                    <div className="font-display text-[28px] leading-none font-bold">
                       {dur(totalMsOf(today, now))}
                     </div>
-                    <div className="mt-1 text-xs font-semibold text-[#7dd3fc]">durée</div>
+                    <div className="mt-1 text-sm font-semibold text-[#7dd3fc]">durée</div>
                   </div>
                 </div>
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div className="mt-3 grid grid-cols-3 divide-x divide-white/15 border-t border-white/15 pt-3 text-center">
                   {[
                     [formatMeters(r.downM), "dénivelé"],
                     [formatKmh(r.maxMps) + " km/h", "vitesse max"],
                     [String(r.descents), r.descents > 1 ? "descentes" : "descente"],
                   ].map(([v, l]) => (
-                    <div key={l} className="rounded-2xl bg-white/10 py-2">
-                      <div className="font-display text-xl leading-tight font-bold">{v}</div>
-                      <div className="text-[11px] text-slate-300">{l}</div>
+                    <div key={l}>
+                      <div className="font-display text-2xl leading-tight font-bold">{v}</div>
+                      <div className="text-xs text-slate-200">{l}</div>
                     </div>
                   ))}
                 </div>
               </div>
-
-              {status === "paused" && (
-                <p className="rounded-2xl bg-amber-50 px-3.5 py-2.5 text-sm font-medium text-amber-900">
-                  Bonne pause ! Tes stats t&apos;attendent.
-                  {inSession ? " Tes amis te voient toujours." : ""}
-                </p>
-              )}
-              {status === "running" && !gpsEnabled && (
-                <button
-                  type="button"
-                  onClick={onEnableGps}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-amber-50 text-sm font-semibold text-amber-900"
-                >
-                  <LocateFixed className="size-4" /> Activer ma position
-                </button>
-              )}
 
               <div className="flex gap-2">
                 {status === "running" ? (
                   <button
                     type="button"
                     onClick={onPause}
-                    className="flex h-14 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#ff5a1f] text-base font-bold text-white active:scale-[0.98]"
+                    className="flex h-16 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#ff5a1f] text-lg font-bold text-white active:scale-[0.98]"
                   >
-                    <Pause className="size-5 fill-current" /> Pause
+                    <Pause className="size-6 fill-current" /> Pause
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={onStart}
-                    className="flex h-14 flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-base font-bold text-white active:scale-[0.98]"
+                    className="flex h-16 flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-lg font-bold text-white active:scale-[0.98]"
                   >
-                    <Play className="size-5 fill-current" /> Reprendre
+                    <Play className="size-6 fill-current" /> Reprendre
                   </button>
                 )}
                 {status !== "finished" && (
                   <button
                     type="button"
                     onClick={onFinish}
-                    className="flex h-14 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 active:scale-[0.98]"
+                    className="flex h-16 items-center justify-center gap-1.5 rounded-2xl border-2 border-slate-200 bg-white px-4 text-base font-semibold text-slate-700 active:scale-[0.98]"
                   >
                     <Square className="size-4 fill-current" /> Terminer
                   </button>
@@ -739,17 +738,17 @@ export function OutingPanel({
               <button
                 type="button"
                 onClick={() => setOpenDay(today.day)}
-                className="flex h-14 w-full items-center gap-3 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-4 text-left text-[#0b1f3a] active:scale-[0.99]"
+                className="flex h-16 w-full items-center gap-3 rounded-2xl bg-[#e0f2fe] px-4 text-left text-[#0b1f3a] active:scale-[0.99]"
               >
-                <Route className="size-5 text-[#0369a1]" />
+                <Route className="size-6 text-[#0369a1]" />
                 <span className="flex-1">
-                  <span className="block text-[15px] font-bold">Voir mon récap</span>
-                  <span className="block text-xs text-slate-600">
+                  <span className="block text-base font-bold">Voir mon récap</span>
+                  <span className="block text-sm text-slate-600">
                     {plural(r.pistes.length, "piste", "pistes")} ·{" "}
                     {plural(r.liftRides, "remontée", "remontées")}
                   </span>
                 </span>
-                <ChevronRight className="size-5" />
+                <ChevronRight className="size-6" />
               </button>
             </>
           ) : (
@@ -763,13 +762,12 @@ export function OutingPanel({
               <button
                 type="button"
                 onClick={onStart}
-                className="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#0ea5e9] text-base font-bold text-white active:scale-[0.98]"
+                className="mt-3 flex h-16 w-full items-center justify-center gap-2 rounded-2xl bg-[#0ea5e9] text-lg font-bold text-white active:scale-[0.98]"
               >
                 <Play className="size-5 fill-current" /> Démarrer ma sortie
               </button>
             </div>
           )}
-          {children}
         </>
       )}
     </div>

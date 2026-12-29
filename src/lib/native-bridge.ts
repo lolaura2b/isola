@@ -19,6 +19,8 @@ export interface IsolaNativeApi {
   /** Android 1.4+: GPS fixes kept while the page was in the background. */
   readFixLog?: (afterSeq: number) => string;
   ackFixLog?: (upToSeq: number) => void;
+  /** Android 1.5+: opens the Android share sheet with a PNG image (base64, no data: prefix). */
+  shareImage?: (title: string, fileName: string, base64Png: string) => boolean;
 }
 
 declare global {
