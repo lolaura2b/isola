@@ -25,6 +25,14 @@ import { AvatarFaceSvg } from "@/components/avatar-face";
 import { selfMarkerLabel } from "@/lib/self-profile";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import {
+  arrowPathData,
+  badgeGlyphPathData,
+  buildDirectionArrows,
+  nudgeArrowsOffLabels,
+  DIRECTION_ARROW_STYLE,
+  type ArrowLabelBox,
+} from "@/lib/direction-arrows";
+import {
   applyButtonZoom,
   applyPan,
   applyPinch,
@@ -711,6 +719,24 @@ export function PisteMap({
   const zoom = view.scale / Math.max(fitScale.current, 0.001);
   const px = (n: number) => n / view.scale;
   const selectedSet = useMemo(() => new Set(selectedSegIds), [selectedSegIds]);
+
+  // Direction arrows (Carte GPS only): 1 arrow mid-segment on short pistes/lifts,
+  // 2-3 on long ones; hidden when the whole domain is in view.
+  const directionArrows = useMemo(() => {
+    if (isOfficial) return [];
+    const arrows = buildDirectionArrows(projected.segs.map((p) => p.seg), view.scale, zoom);
+    const colorOf = new Map<string, string>();
+    for (const item of projected.pistes) colorOf.set(item.seg.id, pisteStrokeColor(item.seg.difficulty));
+    for (const item of projected.lifts) {
+      const aw = item.seg.aerialway;
+      colorOf.set(item.seg.id, aw === "gondola" ? "#0f172a" : aw === "chair_lift" ? "#1e293b" : "#334155");
+    }
+    return arrows.map((a) => ({
+      ...a,
+      color: colorOf.get(a.segId) ?? "#1d6fbf",
+      closed: !!closedSegIds?.has(a.segId) && !selectedSet.has(a.segId),
+    }));
+  }, [isOfficial, projected, view.scale, zoom, closedSegIds, selectedSet]);
   const selectedEndpoints = useMemo(() => {
     if (selectedSegIds.length === 0) return null;
     const ep = endpointsOfSegments(selectedSegIds);
@@ -894,6 +920,22 @@ export function PisteMap({
 
     return { peakLabels, liftLabels, pisteLabels, foodPois };
   }, [projected, view, size, zoom, selectedSet, selectedPoiId]);
+
+  // Name labels sit on the middle of their segment, on top of the arrows: slide any
+  // arrow hidden under a label along its own line so the triangle stays visible.
+  const placedDirectionArrows = useMemo(() => {
+    if (directionArrows.length === 0) return directionArrows;
+    const px = (n: number) => n / view.scale;
+    const boxes: ArrowLabelBox[] = [];
+    for (const lbl of visibleLabels.pisteLabels) {
+      boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(lbl.name.length * 5.5 + 18), h: px(16.5) });
+    }
+    for (const lbl of visibleLabels.liftLabels) {
+      const fullText = (LIFT_SPECS[lbl.id]?.shortCode ?? "RM") + " · " + lbl.name;
+      boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(fullText.length * 5.4 + 14), h: px(17.5) });
+    }
+    return nudgeArrowsOffLabels(directionArrows, projected.segs.map((p) => p.seg), boxes, px);
+  }, [directionArrows, visibleLabels, projected, view.scale]);
 
   const drawnFoodIds = useRef<Set<string> | null>(null);
   drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
@@ -1426,6 +1468,87 @@ export function PisteMap({
             />
           </g>
         )}
+
+        {/* Direction arrows on pistes (downhill) and lifts (uphill) — Carte GPS only */}
+        {!isOfficial && placedDirectionArrows.length > 0 && (() => {
+          const style = DIRECTION_ARROW_STYLE;
+          const glyphColor = (a: { color: string; closed: boolean }) =>
+            style.color === "white" ? "#ffffff" : a.closed ? "#94a3b8" : a.color;
+          const groups = [
+            { key: "open", items: placedDirectionArrows.filter((a) => !a.closed), opacity: 1 },
+            { key: "closed", items: placedDirectionArrows.filter((a) => a.closed), opacity: 0.5 },
+          ];
+          return (
+            <g style={{ pointerEvents: "none" }} aria-hidden="true">
+              {groups.map(({ key, items, opacity }) => {
+                if (items.length === 0) return null;
+                if (style.shape === "triangle") {
+                  // Plain filled triangle in the line colour, no outline; one path per colour.
+                  const byColor = new Map<string, typeof items>();
+                  for (const a of items) {
+                    const c = glyphColor(a);
+                    byColor.set(c, [...(byColor.get(c) ?? []), a]);
+                  }
+                  return (
+                    <g key={key} opacity={opacity}>
+                      {[...byColor.entries()].map(([c, list]) => (
+                        <path key={c} d={arrowPathData(list, style, px)} fill={c} stroke="none" />
+                      ))}
+                    </g>
+                  );
+                }
+                if (style.shape === "badge") {
+                  return (
+                    <g key={key} opacity={opacity}>
+                      <path d={arrowPathData(items, style, px)} fill="#ffffff" stroke="#cbd5e1" strokeWidth={px(1)} />
+                      {items.map((a) => (
+                        <path
+                          key={a.segId + "-" + a.along.toFixed(0)}
+                          d={badgeGlyphPathData([a], style, px)}
+                          fill={a.closed ? "#94a3b8" : a.color}
+                        />
+                      ))}
+                    </g>
+                  );
+                }
+                if (style.color === "white") {
+                  return (
+                    <path
+                      key={key}
+                      d={arrowPathData(items, style, px)}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeOpacity={opacity}
+                      strokeWidth={px(style.strokePx)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  );
+                }
+                const byColor = new Map<string, typeof items>();
+                for (const a of items) {
+                  const c = glyphColor(a);
+                  byColor.set(c, [...(byColor.get(c) ?? []), a]);
+                }
+                return (
+                  <g key={key} opacity={opacity}>
+                    {[...byColor.entries()].map(([c, list]) => (
+                      <path
+                        key={c}
+                        d={arrowPathData(list, style, px)}
+                        fill="none"
+                        stroke={c}
+                        strokeWidth={px(style.strokePx)}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    ))}
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })()}
 
         {/* Summit peaks */}
         {visibleLabels.peakLabels.map((pk) => (
