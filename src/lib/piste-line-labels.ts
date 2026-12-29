@@ -249,6 +249,34 @@ function spanHitsSpan(a: Span, b: Span): boolean {
   return false;
 }
 
+/** Soft cost for sitting close to an already placed name without touching it. */
+function nearNameCost(a: Span, taken: readonly Span[]): number {
+  const gap = 14;
+  let worst = 0;
+  for (const b of taken) {
+    const rr = a.r + b.r;
+    const reach = rr + gap;
+    if (
+      a.minX - reach > b.maxX ||
+      b.minX - reach > a.maxX ||
+      a.minY - reach > b.maxY ||
+      b.minY - reach > a.maxY
+    )
+      continue;
+    let sum = 0;
+    for (const p of a.pts) {
+      let best = reach * reach;
+      for (const q of b.pts) {
+        const d2 = (p.x - q.x) ** 2 + (p.y - q.y) ** 2;
+        if (d2 < best) best = d2;
+      }
+      sum += Math.min(1, (reach - Math.sqrt(best)) / gap);
+    }
+    worst += sum / a.pts.length;
+  }
+  return worst * 1.5;
+}
+
 export type LabelGroup<T> = {
   name: string;
   selected: boolean;
@@ -278,9 +306,107 @@ export type LabelLayoutOptions = {
   boxes: readonly LabelBox[];
   /** Direction triangles (screen px); spots clear of them are preferred. */
   arrows: readonly XY[];
-  /** Extra cost for a candidate (e.g. crossing other pistes). */
+  /** Extra, non-negative cost for a candidate (e.g. crowding by other lines). */
   penalty?: (screen: XY[], name: string) => number;
 };
+
+/** A drawn line in screen px, used to measure how crowded a label spot is. */
+export type ClearanceLine = { owner: string; pts: readonly XY[] };
+
+/** Cost of a spot with one other line hugging the whole name. */
+const CLEARANCE_WEIGHT = 3;
+
+/**
+ * Builds a penalty that measures how much other drawn lines crowd a label spot.
+ * Lines touching the letters count fully; lines running alongside fade out with distance.
+ */
+export function makeClearancePenalty(
+  lines: readonly ClearanceLine[],
+  width: number,
+  height: number,
+  fontPx: number,
+): (pts: readonly XY[], owner: string) => number {
+  const inner = fontPx * 0.5 + 4;
+  const outer = inner + 14;
+  const cell = outer / 2;
+  const margin = outer;
+  const cols = Math.ceil((width + margin * 2) / cell) + 1;
+  const rows = Math.ceil((height + margin * 2) / cell) + 1;
+  const grid: number[][] = new Array(cols * rows);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const os: number[] = [];
+  const owners = new Map<string, number>();
+  const step = 3;
+  for (const line of lines) {
+    let o = owners.get(line.owner);
+    if (o === undefined) owners.set(line.owner, (o = owners.size));
+    for (let i = 1; i < line.pts.length; i++) {
+      const a = line.pts[i - 1];
+      const b = line.pts[i];
+      if (
+        Math.max(a.x, b.x) < -margin ||
+        Math.min(a.x, b.x) > width + margin ||
+        Math.max(a.y, b.y) < -margin ||
+        Math.min(a.y, b.y) > height + margin
+      )
+        continue;
+      const n = Math.max(1, Math.ceil(dist(a, b) / step));
+      for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+        const x = a.x + ((b.x - a.x) * k) / n;
+        const y = a.y + ((b.y - a.y) * k) / n;
+        const cx = Math.floor((x + margin) / cell);
+        const cy = Math.floor((y + margin) / cell);
+        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
+        const key = cy * cols + cx;
+        (grid[key] ??= []).push(xs.length);
+        xs.push(x);
+        ys.push(y);
+        os.push(o);
+      }
+    }
+  }
+  const nearest = new Float64Array(owners.size).fill(Infinity);
+  const seen: number[] = [];
+  const outer2 = outer * outer;
+  return (pts, owner) => {
+    const self = owners.get(owner) ?? -1;
+    let total = 0;
+    let count = 0;
+    // Every other sample is enough: the neighbourhood is wider than the spacing.
+    for (let i = 0; i < pts.length; i += 2) {
+      const p = pts[i];
+      count++;
+      const cx = Math.floor((p.x + margin) / cell);
+      const cy = Math.floor((p.y + margin) / cell);
+      for (let gy = Math.max(0, cy - 2); gy <= Math.min(rows - 1, cy + 2); gy++) {
+        for (let gx = Math.max(0, cx - 2); gx <= Math.min(cols - 1, cx + 2); gx++) {
+          const bucket = grid[gy * cols + gx];
+          if (!bucket) continue;
+          for (const j of bucket) {
+            const o = os[j];
+            if (o === self) continue;
+            const dx = xs[j] - p.x;
+            const dy = ys[j] - p.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= outer2 || d2 >= nearest[o]) continue;
+            if (nearest[o] === Infinity) seen.push(o);
+            nearest[o] = d2;
+          }
+        }
+      }
+      let crowd = 0;
+      for (const o of seen) {
+        const d = Math.sqrt(nearest[o]);
+        crowd += d <= inner ? 1 : (outer - d) / (outer - inner);
+        nearest[o] = Infinity;
+      }
+      seen.length = 0;
+      total += Math.min(crowd, 4);
+    }
+    return count ? (total / count) * CLEARANCE_WEIGHT : 0;
+  };
+}
 
 /**
  * Places one name per piste or lift. The selected one goes first and is always shown;
@@ -324,8 +450,7 @@ export function layoutLineLabels<T>(
           span.minY >= bounds.top &&
           span.maxY <= bounds.bottom;
         if (!inside && !group.selected) continue;
-        const extra = opts.penalty ? opts.penalty(span.pts, group.name) : 0;
-        cands.push({ item: part.item, c, span, score: c.score + extra + (inside ? 0 : 100) });
+        cands.push({ item: part.item, c, span, score: c.score + (inside ? 0 : 100) });
       }
     }
     cands.sort((a, b) => a.score - b.score);
@@ -349,9 +474,24 @@ export function layoutLineLabels<T>(
       const fixed = hitsFixed(cand.span);
       const named = hitsName(cand.span);
       if (!group.selected && (fixed > 0 || named)) continue;
+      const s = cand.span;
+      const edge = Math.min(
+        s.minX - bounds.left,
+        bounds.right - s.maxX,
+        s.minY - bounds.top,
+        bounds.bottom - s.maxY,
+      );
+      const extra =
+        (opts.penalty ? opts.penalty(s.pts, group.name) : 0) +
+        nearNameCost(s, taken) +
+        (edge < 16 ? (1 - Math.max(0, edge) / 16) * 0.4 : 0);
       // Triangles are nudged off the name afterwards, so they only lower a spot's rank.
       const cost =
-        cand.score + fixed * 20 + (named ? 50 : 0) + (hitsArrow(cand.span) ? ARROW_PENALTY : 0);
+        cand.score +
+        extra +
+        fixed * 20 +
+        (named ? 50 : 0) +
+        (hitsArrow(cand.span) ? ARROW_PENALTY : 0);
       if (cost < best) {
         best = cost;
         pick = cand;

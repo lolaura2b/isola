@@ -36,6 +36,7 @@ import {
 import {
   arrowTouchesLabel,
   layoutLineLabels,
+  makeClearancePenalty,
   type LabelBox,
   type LabelGroup,
   type LineLabelPath,
@@ -907,7 +908,7 @@ export function PisteMap({
         item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food" || item.poi.kind === "bar",
     );
     if (!isOfficial && view.scale > 0) {
-      const fontPx = zoom < 1.6 ? 12 : zoom < 3 ? 13 : 14;
+      const fontPx = zoom < 1.6 ? 11 : zoom < 3 ? 11.75 : 12.5;
       const svgToScreen = (x: number, y: number) => toScreen(x, -y);
       const boxes: LabelBox[] = [];
       for (const pk of peakLabels) {
@@ -979,33 +980,18 @@ export function PisteMap({
       }
 
       // Prefer stretches where the line runs on its own, away from other lines.
-      const CELL = 10;
-      const lineCells = new Map<number, Set<string>>();
-      const cellKey = (cx: number, cy: number) => cx * 4096 + cy;
-      for (const item of [...projected.pistes, ...projected.lifts]) {
-        const owner = item.seg.kind === "piste" ? item.seg.name : `lift:${item.seg.id}`;
-        for (let i = 1; i < item.pts.length; i++) {
-          const a = toScreen(item.pts[i - 1].x, item.pts[i - 1].y);
-          const b = toScreen(item.pts[i].x, item.pts[i].y);
-          if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > size.w || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > size.h)
-            continue;
-          const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (CELL / 2)));
-          for (let k = 0; k <= n; k++) {
-            const key = cellKey(Math.floor((a.x + ((b.x - a.x) * k) / n) / CELL), Math.floor((a.y + ((b.y - a.y) * k) / n) / CELL));
-            let set = lineCells.get(key);
-            if (!set) lineCells.set(key, (set = new Set()));
-            set.add(owner);
-          }
-        }
-      }
-      const penalty = (pts: XY[], name: string) => {
-        let hits = 0;
-        for (const p of pts) {
-          const set = lineCells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL)));
-          if (set && (set.size > 1 || !set.has(name))) hits++;
-        }
-        return (hits / pts.length) * 1.2;
-      };
+      const penalty = makeClearancePenalty(
+        [...projected.pistes, ...projected.lifts].map((item) => ({
+          owner:
+            item.seg.kind === "piste" && item.seg.name
+              ? item.seg.name
+              : `${item.seg.kind === "piste" ? "piste" : "lift"}:${item.seg.id}`,
+          pts: item.pts.map((p) => toScreen(p.x, p.y)),
+        })),
+        size.w,
+        size.h,
+        fontPx,
+      );
 
       const hasSelection = selectedSet.size > 0;
       const placed = layoutLineLabels([...groups.values()], {
@@ -1115,7 +1101,7 @@ export function PisteMap({
         letterSpacing={px(0.3)}
         fill={fill}
         stroke={halo}
-        strokeWidth={px(lbl.selected ? 4 : 3.4)}
+        strokeWidth={px(lbl.fontPx * (lbl.selected ? 0.29 : 0.26))}
         strokeLinejoin="round"
         paintOrder="stroke"
         style={{ pointerEvents: "none" }}
