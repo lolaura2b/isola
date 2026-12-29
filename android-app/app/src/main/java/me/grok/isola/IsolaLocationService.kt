@@ -20,6 +20,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
@@ -31,6 +32,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -47,6 +49,18 @@ class IsolaLocationService : Service() {
 
         private const val API_SESSIONS_URL = "https://isola.grok.me/api/sessions"
         private const val MAX_PLAUSIBLE_SPEED_MPS = 36.1
+        private const val GPS_INTERVAL_MS = 1000L
+        private const val MOVING_SYNC_GAP_MS = 1200L
+        private const val IDLE_SYNC_GAP_MS = 5000L
+        private const val MOVING_HOLD_MS = 20_000L
+
+        @Volatile
+        private var instance: IsolaLocationService? = null
+
+        /** Hands the position over to the background sync right away when the app leaves the screen. */
+        fun onAppBackgrounded() {
+            instance?.requestSync(0L)
+        }
         private val ALERT_VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
 
         @Volatile
@@ -93,6 +107,12 @@ class IsolaLocationService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncExecutor: ScheduledExecutorService? = null
     private var lastGpsFixMs: Long = 0L
+    private val syncQueued = AtomicBoolean(false)
+    private val trailingQueued = AtomicBoolean(false)
+    @Volatile
+    private var lastSyncStartMs: Long = 0L
+    @Volatile
+    private var lastUploadedFixTime: Long = 0L
     private var lastNotifUpdateMs: Long = 0L
 
     // Indoor GPS speed drift guard state
@@ -136,6 +156,7 @@ class IsolaLocationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createNotificationChannels()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
     }
@@ -182,6 +203,7 @@ class IsolaLocationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         cleanup()
         super.onDestroy()
     }
@@ -243,11 +265,11 @@ class IsolaLocationService : Service() {
     private fun startLocationUpdates() {
         val lm = locationManager ?: return
         try {
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    3500L,
-                    3f,
+                    GPS_INTERVAL_MS,
+                    0f,
                     gpsListener,
                     Looper.getMainLooper()
                 )
@@ -258,7 +280,8 @@ class IsolaLocationService : Service() {
                     }
                 }
             }
-        } catch (_: SecurityException) {}
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {}
 
         try {
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
@@ -291,13 +314,13 @@ class IsolaLocationService : Service() {
             lastAcceptedLoc = location
             // Don't mark as moving just from an initial fix
         } else {
-            val dtSec = max(0.001, (location.time - prev.time) / 1000.0)
+            val dtSec = max(0.001, (location.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9)
             val dist = prev.distanceTo(location).toDouble()
             val impliedSpeed = dist / dtSec
-            if (dtSec >= 1.0 && impliedSpeed > MAX_PLAUSIBLE_SPEED_MPS) {
+            if (dtSec >= 0.8 && impliedSpeed > MAX_PLAUSIBLE_SPEED_MPS) {
                 // Reject impossible teleport spike (> 130 km/h)
                 isTeleportSpike = true
-            } else if (dtSec >= 1.0 && dist > moveThreshold) {
+            } else if (dtSec >= 0.8 && dist > moveThreshold) {
                 lastAcceptedLoc = location
                 lastMovedAtMs = now
             }
@@ -321,6 +344,10 @@ class IsolaLocationService : Service() {
         lastLocation = location
         locationCallback?.invoke(location)
 
+        if (!isAppInForeground && (trustedSpeed >= 1.0 || now - lastMovedAtMs <= MOVING_HOLD_MS)) {
+            requestSync(MOVING_SYNC_GAP_MS)
+        }
+
         if (now - lastNotifUpdateMs > 8_000L) {
             lastNotifUpdateMs = now
             updateNotification()
@@ -331,17 +358,58 @@ class IsolaLocationService : Service() {
         syncExecutor?.shutdownNow()
         val exec = Executors.newSingleThreadScheduledExecutor()
         syncExecutor = exec
+        lastSyncStartMs = 0L
+        syncQueued.set(false)
+        trailingQueued.set(false)
         exec.scheduleWithFixedDelay({
             try {
-                // Runs every 5 seconds even when stationary so incoming messages & pings
+                // Heartbeat even when stationary so incoming messages & pings
                 // beep/vibrate promptly with screen locked!
-                if (!isAppInForeground) {
-                    syncActiveSessionToServer()
-                }
+                requestSync(IDLE_SYNC_GAP_MS)
             } catch (_: Exception) {
                 // Never crash background scheduler
             }
-        }, 2, 5, TimeUnit.SECONDS)
+        }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    /** Uploads the latest fix at most once per minGapMs, keeping a trailing upload for the newest one. */
+    private fun requestSync(minGapMs: Long) {
+        val exec = syncExecutor ?: return
+        if (!isRunning || isAppInForeground) return
+        val wait = minGapMs - (SystemClock.elapsedRealtime() - lastSyncStartMs)
+        try {
+            if (wait > 0) {
+                if (minGapMs < IDLE_SYNC_GAP_MS && trailingQueued.compareAndSet(false, true)) {
+                    exec.schedule({
+                        trailingQueued.set(false)
+                        val loc = lastLocation
+                        if (loc != null && loc.time != lastUploadedFixTime) requestSync(MOVING_SYNC_GAP_MS)
+                    }, wait, TimeUnit.MILLISECONDS)
+                }
+                return
+            }
+            if (!syncQueued.compareAndSet(false, true)) return
+            exec.execute {
+                try {
+                    if (isRunning && !isAppInForeground) {
+                        lastSyncStartMs = SystemClock.elapsedRealtime()
+                        lastUploadedFixTime = lastLocation?.time ?: 0L
+                        syncActiveSessionToServer()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    syncQueued.set(false)
+                    val loc = lastLocation
+                    if (loc != null && loc.time != lastUploadedFixTime &&
+                        System.currentTimeMillis() - lastMovedAtMs <= MOVING_HOLD_MS
+                    ) {
+                        requestSync(MOVING_SYNC_GAP_MS)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            syncQueued.set(false)
+        }
     }
 
     private fun syncActiveSessionToServer() {
@@ -386,11 +454,11 @@ class IsolaLocationService : Service() {
         try {
             conn = (URL(API_SESSIONS_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 4000
+                readTimeout = 5000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "IsolaPisteAndroid/1.2")
+                setRequestProperty("User-Agent", "IsolaPisteAndroid/1.3")
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(payload.toString())
@@ -410,9 +478,11 @@ class IsolaLocationService : Service() {
                 alertsSessionCode = null
                 updateNotification()
             }
+            if (code != 200) {
+                try { conn.errorStream?.close() } catch (_: Exception) {}
+            }
         } catch (_: Exception) {
             // Network unavailable on slope — retry automatically on next tick
-        } finally {
             conn?.disconnect()
         }
     }

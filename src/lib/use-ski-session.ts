@@ -10,8 +10,28 @@ import {
   type SessionSyncPayload,
 } from "@/lib/sessions-types";
 
+import { getIsolaNative } from "@/lib/native-bridge";
+import {
+  FixUploadGate,
+  GroupMotion,
+  SYNC_TIMEOUT_MS,
+  isMovingSample,
+  nextPollDelay,
+  pushDelay,
+} from "@/lib/live-sync";
+
 const CREDS_KEY = "isola-session-creds-v1";
-const POLL_MS = 3500;
+
+function pageIsActive(): boolean {
+  if (document.visibilityState === "hidden") return false;
+  const native = getIsolaNative();
+  try {
+    if (native?.isForeground && !native.isForeground()) return false;
+  } catch {
+    // Older app versions don't expose this.
+  }
+  return true;
+}
 
 function loadStoredCreds(): SessionCredentials | null {
   try {
@@ -44,13 +64,27 @@ function saveStoredCreds(creds: SessionCredentials | null) {
   }
 }
 
-async function postSession<T>(body: Record<string, unknown>): Promise<T> {
+async function postSession<T>(body: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+  const ctrl = timeoutMs ? new AbortController() : null;
+  const timer = ctrl ? window.setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await sendSession<T>(body, ctrl?.signal);
+  } finally {
+    if (timer != null) window.clearTimeout(timer);
+  }
+}
+
+async function sendSession<T>(body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const res = await fetch("/api/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+  const data = (await res.json().catch((err: unknown) => {
+    if (signal?.aborted) throw err;
+    return {};
+  })) as { error?: string; code?: string };
   if (!res.ok) {
     const err = new Error(data.error || "Erreur réseau") as Error & { code?: string; status?: number };
     err.code = data.code;
@@ -126,21 +160,55 @@ export function useSkiSession(options: {
     initializedFeedRef.current = false;
   }, []);
 
-  const syncNow = useCallback(
+  const credsRef = useRef(creds);
+  credsRef.current = creds;
+  const latestFixRef = options.latestFixRef;
+  const gateRef = useRef<FixUploadGate | null>(null);
+  const motionRef = useRef(new GroupMotion());
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const queuedRef = useRef<Promise<void> | null>(null);
+  const lastStartRef = useRef(0);
+  const failuresRef = useRef(0);
+  const hasOthersRef = useRef(true);
+  const lastLocalFixRef = useRef<SessionFixInput | null>(null);
+  const pushTimerRef = useRef<number | null>(null);
+  const rescheduleRef = useRef<() => void>(() => {});
+
+  const gate = useCallback(
+    () => (gateRef.current ??= new FixUploadGate(Boolean(getIsolaNative()))),
+    [],
+  );
+
+  const runSync = useCallback(
     async (overrideCreds?: SessionCredentials | null) => {
-      const active = overrideCreds ?? creds;
+      const active = overrideCreds ?? credsRef.current;
       if (!active) return;
+      const g = gate();
+      const startMs = Date.now();
+      lastStartRef.current = startMs;
+      g.observe(latestFixRef.current, startMs);
+      const fix = gpsActiveRef.current ? g.pick(startMs) : null;
       try {
-        const data = await postSession<SessionSyncPayload>({
-          action: "sync",
-          code: active.code,
-          memberId: active.memberId,
-          token: active.token,
-          gpsActive: gpsActiveRef.current,
-          fix: gpsActiveRef.current ? options.latestFixRef.current : null,
-        });
+        const data = await postSession<SessionSyncPayload>(
+          {
+            action: "sync",
+            code: active.code,
+            memberId: active.memberId,
+            token: active.token,
+            gpsActive: gpsActiveRef.current,
+            fix,
+          },
+          SYNC_TIMEOUT_MS,
+        );
+        const current = credsRef.current;
+        if (!current || current.code !== active.code || current.memberId !== active.memberId) return;
+        failuresRef.current = 0;
+        g.markSent(fix);
+        g.recordServer(data.members.find((m) => m.id === active.memberId));
+        hasOthersRef.current = data.members.some((m) => m.id !== active.memberId);
 
         const nowMs = Date.now();
+        motionRef.current.update(data.members, nowMs);
         const freshPings = data.pings.filter((p) => isPingFresh(p.createdAt, nowMs));
 
         setMembers(data.members);
@@ -214,48 +282,145 @@ export function useSkiSession(options: {
           }
         }
       } catch (err) {
+        const current = credsRef.current;
+        if (!current || current.code !== active.code || current.memberId !== active.memberId) return;
         const e = err as Error & { code?: string; status?: number };
         if (e.code === "KICKED" || e.code === "SESSION_NOT_FOUND" || e.code === "UNAUTHORIZED") {
           setError(e.message);
           resetLocalState();
           return;
         }
+        failuresRef.current += 1;
         setSyncStatus("retrying");
       }
     },
-    [creds, options.latestFixRef, resetLocalState],
+    [gate, latestFixRef, resetLocalState],
   );
+
+  // One request at a time; a request made meanwhile runs right after, with the newest position.
+  const syncNow = useCallback(
+    (overrideCreds?: SessionCredentials | null): Promise<void> => {
+      const start = () => {
+        const p = runSync(overrideCreds).finally(() => {
+          if (inFlightRef.current === p) inFlightRef.current = null;
+        });
+        inFlightRef.current = p;
+        return p;
+      };
+      if (!inFlightRef.current) return start();
+      queuedRef.current ??= inFlightRef.current.then(() => {
+        queuedRef.current = null;
+        return start();
+      });
+      return queuedRef.current;
+    },
+    [runSync],
+  );
+
+  /** Called whenever a new GPS fix lands, so movement is shared without waiting for the next tick. */
+  const notifyFix = useCallback(() => {
+    const fix = latestFixRef.current;
+    if (!fix) return;
+    const nowMs = Date.now();
+    gate().observe(fix, nowMs);
+    const prev = lastLocalFixRef.current;
+    const moving = isMovingSample(prev, fix);
+    if (moving || !prev) lastLocalFixRef.current = fix;
+    if (!credsRef.current || !gpsActiveRef.current || !pageIsActive()) return;
+    if (moving) motionRef.current.noteLocalMove(nowMs);
+    if (!moving && prev) return;
+    if (pushTimerRef.current != null) return;
+    pushTimerRef.current = window.setTimeout(() => {
+      pushTimerRef.current = null;
+      if (!credsRef.current || !pageIsActive()) return;
+      void syncNow().then(() => rescheduleRef.current());
+    }, pushDelay(nowMs, lastStartRef.current));
+  }, [gate, latestFixRef, syncNow]);
+
+  const sessionKey = creds ? `${creds.code}:${creds.memberId}:${creds.token}` : null;
 
   // Polling loop while in a session
   useEffect(() => {
-    if (!creds) {
+    if (!sessionKey) {
       setSyncStatus("idle");
       return;
     }
-    setSyncStatus("syncing");
-    void syncNow(creds);
+    gateRef.current = new FixUploadGate(Boolean(getIsolaNative()));
+    motionRef.current = new GroupMotion();
+    failuresRef.current = 0;
+    hasOthersRef.current = true;
+    let stopped = false;
+    let timer: number | null = null;
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
-      void syncNow(creds);
-    }, POLL_MS);
+    const schedule = () => {
+      if (stopped) return;
+      if (timer != null) window.clearTimeout(timer);
+      const delay = nextPollDelay({
+        hasOthers: hasOthersRef.current,
+        moving: motionRef.current.isMoving(Date.now()),
+        failures: failuresRef.current,
+      });
+      const elapsed = Date.now() - lastStartRef.current;
+      timer = window.setTimeout(tick, Math.max(250, delay - elapsed));
+    };
+    const tick = () => {
+      timer = null;
+      if (stopped) return;
+      if (!pageIsActive()) {
+        gate().suspend();
+        timer = window.setTimeout(tick, 5000);
+        return;
+      }
+      gate().resume();
+      void (inFlightRef.current ?? syncNow()).then(schedule);
+    };
+    rescheduleRef.current = schedule;
+
+    setSyncStatus("syncing");
+    if (pageIsActive()) void syncNow().then(schedule);
+    else tick();
 
     const onVis = () => {
-      if (document.visibilityState === "visible") void syncNow(creds);
+      if (pageIsActive()) {
+        gate().resume();
+        void syncNow().then(schedule);
+      } else {
+        gate().suspend();
+      }
     };
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("isola-native-foreground", onVis);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      rescheduleRef.current = () => {};
+      if (timer != null) window.clearTimeout(timer);
+      if (pushTimerRef.current != null) {
+        window.clearTimeout(pushTimerRef.current);
+        pushTimerRef.current = null;
+      }
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("isola-native-foreground", onVis);
     };
-  }, [creds, syncNow]);
+  }, [gate, sessionKey, syncNow]);
 
-  // Immediately push GPS off state when user turns off GPS
+  // Keep the Android background service in sync with the current group.
   useEffect(() => {
-    if (creds && !options.gpsActive) {
-      void syncNow(creds);
+    const native = getIsolaNative();
+    if (!native?.setSession) return;
+    try {
+      native.setSession(creds ? JSON.stringify(creds) : "");
+    } catch {
+      // ignore bridge errors
     }
-  }, [creds, options.gpsActive, syncNow]);
+  }, [creds]);
+
+  // Immediately push GPS on/off state changes
+  const prevGpsRef = useRef(options.gpsActive);
+  useEffect(() => {
+    if (prevGpsRef.current === options.gpsActive) return;
+    prevGpsRef.current = options.gpsActive;
+    if (sessionKey && pageIsActive()) void syncNow();
+  }, [sessionKey, options.gpsActive, syncNow]);
 
   const create = useCallback(
     async (name: string, avatar?: string | null) => {
@@ -477,5 +642,6 @@ export function useSkiSession(options: {
     sendMessage,
     updateProfile,
     syncNow,
+    notifyFix,
   };
 }

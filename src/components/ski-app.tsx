@@ -365,6 +365,9 @@ export function SkiApp() {
     },
   });
 
+  const notifyFixRef = useRef(session.notifyFix);
+  notifyFixRef.current = session.notifyFix;
+
   // Persist outing state
   useEffect(() => {
     try {
@@ -403,14 +406,23 @@ export function SkiApp() {
     window.__isolaNativeTrackingState = (active: boolean) => {
       setGpsEnabled(active);
     };
+    window.__isolaNativeForeground = () => {
+      window.dispatchEvent(new Event("isola-native-foreground"));
+    };
     return () => {
       delete window.__isolaNativeTrackingState;
+      delete window.__isolaNativeForeground;
     };
   }, []);
 
+  const trackingSyncedRef = useRef<boolean | null>(null);
   useEffect(() => {
     const native = getIsolaNative();
     if (!native) return;
+    const prev = trackingSyncedRef.current;
+    trackingSyncedRef.current = gpsEnabled;
+    // Don't stop a background service that is already running while the page starts up.
+    if (!gpsEnabled && !prev && native.isTrackingEnabled?.()) return;
     native.setTrackingEnabled?.(gpsEnabled);
   }, [gpsEnabled]);
 
@@ -426,88 +438,126 @@ export function SkiApp() {
     }
 
     let watchId: number | null = null;
+    let clearWatch = (id: number) => navigator.geolocation.clearWatch(id);
     let retryTimer: number | null = null;
     let cancelled = false;
+
+    const native = getIsolaNative();
+    let lastNativeAt = 0;
+
+    const handlePosition = (pos: {
+      coords: {
+        longitude: number;
+        latitude: number;
+        accuracy: number;
+        altitude: number | null;
+        heading: number | null;
+        speed: number | null;
+      };
+    }) => {
+      if (cancelled) return;
+      const now = Date.now();
+      const lon = pos.coords.longitude;
+      const lat = pos.coords.latitude;
+      const ele = pos.coords.altitude ?? null;
+      const prev = prevFixRef.current;
+
+      const acc = pos.coords.accuracy;
+      const goodAccuracy = acc == null || !Number.isFinite(acc) || acc <= 25;
+      let speed = sanitizeGpsSpeed(pos.coords.speed, acc);
+      let climbMps = 0;
+      let distM = 0;
+      let dtMs = 0;
+
+      if (prev) {
+        dtMs = Math.max(200, now - prev.ts);
+        distM = haversine(prev.lon, prev.lat, lon, lat);
+        const moveThreshold = Math.max(8, (acc ?? 10) * 0.6);
+        if (goodAccuracy && speed === 0 && dtMs > 500 && distM > moveThreshold && distM < 200) {
+          speed = sanitizeGpsSpeed(distM / (dtMs / 1000), acc);
+        }
+        if (ele != null && prev.ele != null && dtMs > 1000) {
+          climbMps = (ele - prev.ele) / (dtMs / 1000);
+        }
+      }
+
+      const matched = matchHere(lon, lat, {
+        speedMps: speed,
+        climbMps,
+        prevSegId: prevMatchRef.current?.segId ?? null,
+      });
+
+      const fix: LiveFix = {
+        lon,
+        lat,
+        accuracy: pos.coords.accuracy,
+        heading: pos.coords.heading,
+        speed,
+        ele,
+        ts: now,
+        segId: matched?.segId,
+      };
+
+      prevFixRef.current = fix;
+      prevMatchRef.current = matched;
+      latestSessionFixRef.current = {
+        lon,
+        lat,
+        speed,
+        heading: pos.coords.heading,
+        accuracy: pos.coords.accuracy,
+        segName: matched?.name ?? null,
+        segKind: matched?.kind ?? null,
+      };
+
+      notifyFixRef.current();
+      setMeFix(fix);
+      setMatch(matched);
+      setGpsStatus("live");
+
+      if (outingRef.current.active && prev) {
+        setOuting((cur) =>
+          recordOutingSample(cur, {
+            dtMs,
+            distM,
+            speedMps: speed,
+            accuracy: pos.coords.accuracy,
+            match: matched,
+            now,
+          }),
+        );
+      }
+    };
+
+    if (native) {
+      // Listen to the Android GPS directly, even if the watcher started before the bridge was ready.
+      window.__isolaNativeLocation = (f) => {
+        lastNativeAt = Date.now();
+        handlePosition({
+          coords: {
+            longitude: f.lon,
+            latitude: f.lat,
+            accuracy: f.accuracy ?? 15,
+            altitude: f.altitude ?? null,
+            heading: f.heading ?? null,
+            speed: f.speed ?? null,
+          },
+        });
+      };
+    }
 
     const startWatch = () => {
       if (cancelled) return;
       setGpsStatus((prev) => (prev === "live" ? "live" : "searching"));
+      clearWatch = navigator.geolocation.clearWatch.bind(navigator.geolocation);
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          if (cancelled) return;
-          const now = Date.now();
-          const lon = pos.coords.longitude;
-          const lat = pos.coords.latitude;
-          const ele = pos.coords.altitude ?? null;
-          const prev = prevFixRef.current;
-
-          const acc = pos.coords.accuracy;
-          const goodAccuracy = acc == null || !Number.isFinite(acc) || acc <= 25;
-          let speed = sanitizeGpsSpeed(pos.coords.speed, acc);
-          let climbMps = 0;
-          let distM = 0;
-          let dtMs = 0;
-
-          if (prev) {
-            dtMs = Math.max(200, now - prev.ts);
-            distM = haversine(prev.lon, prev.lat, lon, lat);
-            const moveThreshold = Math.max(8, (acc ?? 10) * 0.6);
-            if (goodAccuracy && speed === 0 && dtMs > 500 && distM > moveThreshold && distM < 200) {
-              speed = sanitizeGpsSpeed(distM / (dtMs / 1000), acc);
-            }
-            if (ele != null && prev.ele != null && dtMs > 1000) {
-              climbMps = (ele - prev.ele) / (dtMs / 1000);
-            }
-          }
-
-          const matched = matchHere(lon, lat, {
-            speedMps: speed,
-            climbMps,
-            prevSegId: prevMatchRef.current?.segId ?? null,
-          });
-
-          const fix: LiveFix = {
-            lon,
-            lat,
-            accuracy: pos.coords.accuracy,
-            heading: pos.coords.heading,
-            speed,
-            ele,
-            ts: now,
-            segId: matched?.segId,
-          };
-
-          prevFixRef.current = fix;
-          prevMatchRef.current = matched;
-          latestSessionFixRef.current = {
-            lon,
-            lat,
-            speed,
-            heading: pos.coords.heading,
-            accuracy: pos.coords.accuracy,
-            segName: matched?.name ?? null,
-            segKind: matched?.kind ?? null,
-          };
-
-          setMeFix(fix);
-          setMatch(matched);
-          setGpsStatus("live");
-
-          if (outingRef.current.active && prev) {
-            setOuting((cur) =>
-              recordOutingSample(cur, {
-                dtMs,
-                distM,
-                speedMps: speed,
-                accuracy: pos.coords.accuracy,
-                match: matched,
-                now,
-              }),
-            );
-          }
+          if (lastNativeAt && Date.now() - lastNativeAt < 15_000) return;
+          handlePosition(pos);
         },
         (err) => {
           if (cancelled) return;
+          if (lastNativeAt && Date.now() - lastNativeAt < 15_000) return;
           if (err.code === 1) {
             // Permission denied — cannot auto-retry
             setGpsStatus("denied");
@@ -518,7 +568,7 @@ export function SkiApp() {
           // Temporary timeout or signal loss — keep trying automatically!
           setGpsStatus("retrying");
           if (watchId != null) {
-            navigator.geolocation.clearWatch(watchId);
+            clearWatch(watchId);
             watchId = null;
           }
           retryTimer = window.setTimeout(startWatch, 3500);
@@ -531,7 +581,8 @@ export function SkiApp() {
 
     return () => {
       cancelled = true;
-      if (watchId != null) navigator.geolocation.clearWatch(watchId);
+      if (native) delete window.__isolaNativeLocation;
+      if (watchId != null) clearWatch(watchId);
       if (retryTimer != null) window.clearTimeout(retryTimer);
     };
   }, [gpsEnabled]);
