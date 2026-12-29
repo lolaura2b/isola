@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { fixLogSourceOf, replayFixLog, type FixLogSource } from "@/lib/fix-log";
+import { getIsolaNative } from "@/lib/native-bridge";
 import {
   deleteDay,
   emptyJournal,
@@ -34,13 +36,25 @@ export function useOutings() {
   const loadedRef = useRef(false);
   const lastSaveRef = useRef(0);
   const dirtyRef = useRef(false);
+  const logRef = useRef<FixLogSource | null>(null);
+  const replayPrevRef = useRef<OutingFix | null>(null);
+  const ackedRef = useRef(0);
   const [now, setNow] = useState(() => Date.now());
 
   const flush = useCallback(() => {
     if (!loadedRef.current || !dirtyRef.current) return;
-    saveJournal(storage(), ref.current);
+    const saved = saveJournal(storage(), ref.current);
     dirtyRef.current = false;
     lastSaveRef.current = Date.now();
+    const seq = ref.current.fixLog?.seq ?? 0;
+    if (saved && logRef.current && seq > 0 && seq !== ackedRef.current) {
+      ackedRef.current = seq;
+      try {
+        logRef.current.ack(seq);
+      } catch {
+        // The cursor in the journal still prevents counting twice.
+      }
+    }
   }, []);
 
   const commit = useCallback(
@@ -54,15 +68,40 @@ export function useOutings() {
     [flush],
   );
 
+  /** Counts the fixes the Android app kept, including those from a locked screen. */
+  const drain = useCallback(
+    (immediate = false) => {
+      const source = logRef.current;
+      if (!source || !loadedRef.current) return;
+      const res = replayFixLog(
+        source,
+        ref.current,
+        { probe: probeRef.current, prev: replayPrevRef.current },
+        Date.now(),
+      );
+      probeRef.current = res.state.probe;
+      replayPrevRef.current = res.state.prev;
+      commit(res.journal, immediate || res.count > 20);
+    },
+    [commit],
+  );
+
   useEffect(() => {
-    const loaded = loadJournal(storage(), Date.now());
+    logRef.current = fixLogSourceOf(getIsolaNative());
+    const loaded = loadJournal(storage(), Date.now(), { deferRollover: Boolean(logRef.current) });
     ref.current = loaded;
     loadedRef.current = true;
     setJournal(loaded);
-    const onHide = () => flush();
+    drain(true);
+    commit(rollover(ref.current, Date.now()), true);
+    const onHide = () => {
+      drain();
+      flush();
+    };
     const tick = () => {
       const t = Date.now();
       setNow(t);
+      drain(true);
       commit(rollover(ref.current, t), true);
       flush();
     };
@@ -77,28 +116,34 @@ export function useOutings() {
       window.removeEventListener("isola-native-foreground", tick);
       flush();
     };
-  }, [commit, flush]);
+  }, [commit, drain, flush]);
 
   const onFix = useCallback(
     (fix: OutingFix) => {
       if (!loadedRef.current) return;
+      if (logRef.current) {
+        drain();
+        return;
+      }
       const before = ref.current;
       const res = recordFix(before, fix, probeRef.current);
       probeRef.current = res.probe;
       const created = !todayOf(before, fix.now) && Boolean(todayOf(res.journal, fix.now));
       commit(res.journal, created);
     },
-    [commit],
+    [commit, drain],
   );
 
   const act = useCallback(
     (fn: (j: OutingJournal, t: number) => OutingJournal) => {
+      drain();
       const t = Date.now();
       setNow(t);
       probeRef.current = null;
+      replayPrevRef.current = null;
       commit(fn(ref.current, t), true);
     },
-    [commit],
+    [commit, drain],
   );
 
   const start = useCallback(() => act(startOrResume), [act]);

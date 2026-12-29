@@ -16,6 +16,9 @@ export interface IsolaNativeApi {
   isForeground?: () => boolean;
   requestBackgroundLocation?: () => void;
   share?: (title: string, text: string, url: string) => void;
+  /** Android 1.4+: GPS fixes kept while the page was in the background. */
+  readFixLog?: (afterSeq: number) => string;
+  ackFixLog?: (upToSeq: number) => void;
 }
 
 declare global {
