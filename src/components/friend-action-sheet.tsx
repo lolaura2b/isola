@@ -18,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { AvatarFace } from "@/components/avatar-face";
+import { RdvCard, RdvPicker } from "@/components/rdv-chat";
+import { decodeRdv, encodeRdv, hasRepliedToRdv, rdvReply, type RdvSpot } from "@/lib/rdv";
 import { skierBadgeGlyph } from "@/lib/avatars";
 import { formatDuration } from "@/lib/geo";
 import { findMidpointMeetups, type MeetupRecommendation } from "@/lib/meetup";
@@ -114,6 +116,7 @@ export function FriendActionSheet({
   onRouteToFriend,
   onProposeMeetup,
   onSendPrivateMessage,
+  onGoToRdv,
   onRenameLocal,
   onLocateFriend,
   onInspectFeature,
@@ -137,6 +140,7 @@ export function FriendActionSheet({
     message: string,
     pinOnMap: boolean,
   ) => Promise<boolean>;
+  onGoToRdv?: (spot: RdvSpot) => void;
   onRenameLocal?: (memberId: string, nickname: string | null) => void;
   onLocateFriend: (friend: SessionMember) => void;
   /** Opens the piste / lift / resto the friend is currently on. */
@@ -156,6 +160,10 @@ export function FriendActionSheet({
   const [aliasDraft, setAliasDraft] = useState(effectiveName);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const dmEndRef = useRef<HTMLDivElement | null>(null);
+  const meetupRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (showMeetups) meetupRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [showMeetups]);
 
   useEffect(() => {
     setAliasDraft(effectiveName);
@@ -214,6 +222,7 @@ export function FriendActionSheet({
     setSendingSpotId(spot.id);
     try {
       await onProposeMeetup(friend, spot);
+      setShowMeetups(false);
     } finally {
       setSendingSpotId(null);
     }
@@ -479,9 +488,30 @@ export function FriendActionSheet({
             </button>
           </div>
         ) : (
-          <p className="mt-2.5 rounded-xl bg-[#f4f8fc] px-3 py-2 text-xs text-[#64748b]">
-            {firstName} n&apos;a pas encore partagé sa position GPS.
-          </p>
+          <>
+            <p className="mt-2.5 rounded-xl bg-[#f4f8fc] px-3 py-2 text-xs text-[#64748b]">
+              {firstName} n&apos;a pas encore partagé sa position GPS.
+            </p>
+            {onSendPrivateMessage && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMeetups((v) => {
+                    if (!v) setExpanded(true);
+                    return !v;
+                  });
+                }}
+                className={`mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
+                  showMeetups
+                    ? "bg-[#0ea5e9] text-white"
+                    : "border border-[#bae6fd] bg-[#e0f2fe] text-[#0369a1]"
+                }`}
+              >
+                <Sparkles className="size-4" />
+                Point de rencontre
+              </button>
+            )}
+          </>
         )}
         {directRouteBlocked && (
           <p className="mt-2 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-xs font-semibold text-[#b91c1c]">
@@ -505,13 +535,18 @@ export function FriendActionSheet({
             </div>
 
             {/* Private message thread */}
-            <div className="max-h-[170px] min-h-[76px] space-y-1.5 overflow-y-auto rounded-xl border border-[#e2ecf6] bg-white p-2.5">
+            <div
+              className={`min-h-[76px] space-y-1.5 overflow-y-auto rounded-xl border border-[#e2ecf6] bg-white p-2.5 ${
+                privateMessages.some((m) => decodeRdv(m.body)) ? "max-h-[260px]" : "max-h-[170px]"
+              }`}
+            >
               {privateMessages.length === 0 ? (
                 <p className="py-4 text-center text-xs text-[#94a3b8]">
                   Démarre une discussion privée avec {firstName}
                 </p>
               ) : (
-                privateMessages.map((msg) => {
+                privateMessages.map((msg, idx) => {
+                  const rdv = decodeRdv(msg.body);
                   const isMe = msg.memberId === meId;
                   const timeStr = new Date(msg.createdAt).toLocaleTimeString("fr-FR", {
                     hour: "2-digit",
@@ -525,15 +560,26 @@ export function FriendActionSheet({
                       <span className="mb-0.5 px-1 text-[9.5px] font-medium text-[#94a3b8]">
                         {isMe ? "Toi" : firstName} · {timeStr}
                       </span>
-                      <div
-                        className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-xs leading-snug ${
-                          isMe
-                            ? "rounded-br-sm bg-[#0b1f3a] text-white"
-                            : "rounded-bl-sm border border-[#e2ecf6] bg-[#f4f8fc] text-[#0b1f3a]"
-                        }`}
-                      >
-                        {msg.body}
-                      </div>
+                      {rdv ? (
+                        <RdvCard
+                          rdv={rdv}
+                          proposer={firstName}
+                          isMe={isMe}
+                          replied={hasRepliedToRdv(privateMessages, idx, meId, rdv.spot)}
+                          onGo={onGoToRdv}
+                          onComing={() => onSendPrivateMessage(friend, rdvReply(rdv.spot), false)}
+                        />
+                      ) : (
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-xs leading-snug ${
+                            isMe
+                              ? "rounded-br-sm bg-[#0b1f3a] text-white"
+                              : "rounded-bl-sm border border-[#e2ecf6] bg-[#f4f8fc] text-[#0b1f3a]"
+                          }`}
+                        >
+                          {msg.body}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -597,8 +643,17 @@ export function FriendActionSheet({
         )}
 
         {/* Midpoint Meetup Proposals */}
-        {showMeetups && hasPos && (
-          <div className="mt-3 space-y-2.5 border-t border-[#e2ecf6] pt-3">
+        {showMeetups && (hasPos || onSendPrivateMessage) && (
+          <div ref={meetupRef} className="mt-3 space-y-2.5 border-t border-[#e2ecf6] pt-3">
+            {onSendPrivateMessage && (
+              <RdvPicker
+                compact
+                onPropose={(spot) => onSendPrivateMessage(friend, encodeRdv(spot), false)}
+                onClose={() => setShowMeetups(false)}
+              />
+            )}
+            {hasPos && (
+              <>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Compass className="size-3.5 text-[#0369a1]" />
@@ -672,11 +727,13 @@ export function FriendActionSheet({
                       className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ff5a1f] px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#ea4e14] active:scale-[0.98] disabled:opacity-60"
                     >
                       <Send className="size-3.5" />
-                      {sendingSpotId === spot.id ? "Envoi au groupe…" : "Proposer ce rendez-vous"}
+                      {sendingSpotId === spot.id ? "Envoi…" : "Proposer ce rendez-vous"}
                     </button>
                   </div>
                 ))}
               </div>
+            )}
+              </>
             )}
           </div>
         )}
