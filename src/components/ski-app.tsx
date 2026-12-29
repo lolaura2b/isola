@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ChevronRight,
   Compass,
   Map as MapIcon,
   Mountain,
@@ -8,7 +9,6 @@ import {
   Radio,
   Route,
   Search,
-  Sun,
   Users,
   Utensils,
   X,
@@ -150,13 +150,6 @@ export function SkiApp() {
   const prevMatchRef = useRef<Match | null>(null);
   const latestSessionFixRef = useRef<SessionFixInput | null>(null);
 
-  // Screen Wake Lock
-  const [wakeLockWanted, setWakeLockWanted] = useState(false);
-  const [wakeLockActive, setWakeLockActive] = useState(false);
-  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-  const wakeLockSupported =
-    typeof navigator !== "undefined" && "wakeLock" in navigator;
-
   // Outing recorder (one record per day)
   const outings = useOutings();
   const outingFixRef = useRef(outings.onFix);
@@ -255,7 +248,6 @@ export function SkiApp() {
   }, []);
 
   // Optional native Android ForegroundService bridge (no-op in normal browsers)
-  const isNativeAndroid = Boolean(getIsolaNative());
   useEffect(() => {
     const native = getIsolaNative();
     if (!native) return;
@@ -442,49 +434,6 @@ export function SkiApp() {
       if (retryTimer != null) window.clearTimeout(retryTimer);
     };
   }, [gpsEnabled]);
-
-  // Screen Wake Lock management
-  useEffect(() => {
-    if (!wakeLockWanted || !wakeLockSupported) {
-      if (wakeLockRef.current) {
-        void wakeLockRef.current.release().catch(() => {});
-        wakeLockRef.current = null;
-      }
-      setWakeLockActive(false);
-      return;
-    }
-
-    let cancelled = false;
-    const requestLock = async () => {
-      try {
-        const nav = navigator as Navigator & {
-          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
-        };
-        const sentinel = await nav.wakeLock?.request("screen");
-        if (!cancelled && sentinel) {
-          wakeLockRef.current = sentinel;
-          setWakeLockActive(true);
-        }
-      } catch {
-        if (!cancelled) setWakeLockActive(false);
-      }
-    };
-
-    void requestLock();
-    const onVis = () => {
-      if (document.visibilityState === "visible") void requestLock();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      cancelled = true;
-      document.removeEventListener("visibilitychange", onVis);
-      if (wakeLockRef.current) {
-        void wakeLockRef.current.release().catch(() => {});
-        wakeLockRef.current = null;
-      }
-      setWakeLockActive(false);
-    };
-  }, [wakeLockWanted, wakeLockSupported]);
 
   const triggerFocus = useCallback((req: Omit<FocusRequest, "id">) => {
     focusSeq.current += 1;
@@ -1315,6 +1264,21 @@ export function SkiApp() {
               ref={domainListRef}
               className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-5"
             >
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchFocused(false);
+                  setSheet(null);
+                  setRouteOpen(true);
+                }}
+                className="mt-2.5 flex h-12 w-full items-center gap-2.5 rounded-2xl bg-[#e0f2fe] px-3.5 text-left text-[#0b1f3a] active:scale-[0.99]"
+              >
+                <Route className="size-5 shrink-0 text-[#0369a1]" />
+                <span className="flex-1 text-[15px] font-bold">Calculer un itinéraire</span>
+                <span className="text-sm font-semibold text-[#0369a1]">A → B</span>
+                <ChevronRight className="size-5 shrink-0 text-[#0369a1]" />
+              </button>
+
               <DomainOverview
                 status={resortStatus}
                 onRefresh={refreshResortStatus}
@@ -1568,33 +1532,27 @@ export function SkiApp() {
         {sheet?.kind === "outing" && (
           <div
             style={outingSheetDrag.dragStyle}
-            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh-150px)]" : "max-h-[calc(100dvh-190px)]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
+            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh-150px)]" : "max-h-[calc(100dvh-170px)]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
           >
             <div
               {...outingSheetDrag.dragHandlers}
-              className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+              className="shrink-0 cursor-grab touch-none select-none px-4 pt-2.5 pb-2 active:cursor-grabbing"
             >
-              <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
+              <div className="mx-auto mb-1.5 h-1.5 w-11 rounded-full bg-slate-300" />
               <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-xl font-bold text-slate-950">Ma sortie ski</h2>
-                <p className="text-xs text-slate-500">
-                  Tes stats du jour et tes journées passées
-                </p>
+                <h2 className="font-display text-2xl font-bold text-slate-950">Ma sortie ski</h2>
+                <button
+                  type="button"
+                  onClick={() => setSheet(null)}
+                  aria-label="Fermer"
+                  className="flex size-11 items-center justify-center rounded-full bg-slate-100 text-slate-600"
+                >
+                  <X className="size-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSheet(null)}
-                aria-label="Fermer"
-                className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-slate-600"
-              >
-                <X className="size-5" />
-              </button>
             </div>
 
-            </div>
-
-            <div className="mt-1.5 space-y-3 overflow-y-auto px-4 pb-5">
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-3">
               <OutingPanel
                 journal={outings.journal}
                 today={todayOuting}
@@ -1608,111 +1566,8 @@ export function SkiApp() {
                 onPause={outings.pause}
                 onFinish={outings.finish}
                 onDelete={outings.remove}
-                onEnableGps={() => setGpsEnabled(true)}
                 onExpand={setOutingExpanded}
-              >
-              {/* Mon profil entry (works even when GPS is off) */}
-              <button
-                type="button"
-                onClick={openSelfSheet}
-                className="flex w-full items-center justify-between gap-2 rounded-2xl border border-[#d9e5f2] bg-gradient-to-br from-[#f4f8fc] to-[#eaf4fc] px-3.5 py-3 text-left active:scale-[0.99]"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span
-                    className={`flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#0ea5e9] text-sm font-extrabold ${
-                      savedAvatar ? "bg-white" : "bg-[#e0f2fe] text-[#0369a1]"
-                    }`}
-                  >
-                    {savedAvatar ? (
-                      <AvatarFace id={savedAvatar} size={36} />
-                    ) : savedName ? (
-                      skierBadgeGlyph(savedName, null).text
-                    ) : (
-                      <UserRound className="size-5" />
-                    )}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-bold text-slate-900">
-                      {savedName ? `${savedName} · Mon profil` : "Mon profil"}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Prénom, avatar et mes stats en direct
-                    </div>
-                  </div>
-                </div>
-                <span className="shrink-0 rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0369a1] shadow-xs">
-                  Ouvrir
-                </span>
-              </button>
-
-              {/* Screen Wake Lock Toggle (web only) or Native Android confirmation pill */}
-              {isNativeAndroid ? (
-                <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900">
-                  <span className="size-2.5 shrink-0 rounded-full bg-emerald-500" />
-                  <span className="text-xs font-bold">
-                    Suivi GPS natif actif même écran verrouillé
-                  </span>
-                </div>
-              ) : (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <Sun className="size-4 text-amber-600" />
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
-                          Garder l&apos;écran allumé
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {wakeLockSupported
-                            ? wakeLockActive
-                              ? "Écran maintenu actif (Wake Lock)"
-                              : "Empêche la mise en veille sur les pistes"
-                            : "Non pris en charge par ce navigateur"}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!wakeLockSupported}
-                      onClick={() => setWakeLockWanted((w) => !w)}
-                      className={`rounded-full px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                        wakeLockWanted ? "bg-[#0ea5e9] text-white" : "bg-slate-200 text-slate-700"
-                      }`}
-                    >
-                      {wakeLockWanted ? "Actif" : "Off"}
-                    </button>
-                  </div>
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                    Astuce navigateur : sur smartphone, le GPS web se met en pause si l&apos;écran est verrouillé longtemps. Garde l&apos;app ouverte ou rouvre-la en haut de la remontée pour actualiser ta position.
-                  </p>
-                </div>
-              )}
-
-              {/* Quick Route Shortcut */}
-              <button
-                type="button"
-                onClick={() => {
-                  setDomainFilter("all");
-                  setDomainColor(null);
-                  setDomainQuery("");
-                  setDomainOpenOnly(false);
-                  setSheet({ kind: "domain" });
-                }}
-                className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-left"
-              >
-                <div className="flex items-center gap-2.5">
-                  <Route className="size-4 text-[#0ea5e9]" />
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">
-                      Calculer un itinéraire A → B
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Choisis une piste, remontée ou resto puis « Itinéraire vers ici »
-                    </div>
-                  </div>
-                </div>
-              </button>
-              </OutingPanel>
+              />
             </div>
           </div>
         )}

@@ -2,6 +2,7 @@ package me.grok.isola
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -27,6 +29,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
@@ -150,7 +154,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString IsolaPisteAndroid/1.4"
+            userAgentString = "$userAgentString IsolaPisteAndroid/1.5"
         }
 
         webView.addJavascriptInterface(IsolaNativeBridge(), "IsolaNative")
@@ -499,6 +503,38 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun requestBackgroundLocation() {
             runOnUiThread { requestBackgroundLocationNow() }
+        }
+
+        @JavascriptInterface
+        fun shareImage(title: String?, fileName: String?, base64Png: String?): Boolean {
+            return try {
+                if (base64Png.isNullOrEmpty() || base64Png.length > 14_000_000) return false
+                val bytes = Base64.decode(base64Png, Base64.DEFAULT)
+                if (bytes.size < 8 || bytes[0] != 0x89.toByte() || bytes[1] != 'P'.code.toByte()) return false
+                val dir = File(cacheDir, "shared").apply { mkdirs() }
+                dir.listFiles()?.forEach { it.delete() }
+                val safe = (fileName ?: "").replace(Regex("[^A-Za-z0-9._-]"), "").take(80)
+                val name = if (safe.endsWith(".png") && safe.length > 4) safe else "isola-piste.png"
+                val file = File(dir, name)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+                val subject = title?.takeIf { it.isNotBlank() } ?: "Isola Piste"
+                runOnUiThread {
+                    try {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, subject)
+                            clipData = ClipData.newRawUri(subject, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(intent, "Partager mon récap"))
+                    } catch (_: Exception) {}
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
