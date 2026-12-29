@@ -903,6 +903,9 @@ export function SkiApp() {
           stale: rel.stale || !m.gpsActive,
           agoLabel: rel.stale ? rel.text : undefined,
           unreadDmCount: session.unreadByFriend[m.id] ?? 0,
+          speed: m.speed,
+          segName: m.segName,
+          segKind: m.segKind,
         };
       });
   }, [session.members, session.creds?.memberId, session.unreadByFriend, nowMs, resolveMemberDisplayName]);
@@ -919,6 +922,8 @@ export function SkiApp() {
     if (!routePlan || !routePlan.ok) return null;
     return useAltRoute && routePlan.alt ? routePlan.alt : routePlan;
   }, [routePlan, useAltRoute]);
+
+  const routeSegIds = useMemo(() => activeLeg?.steps.map((s) => s.segId) ?? [], [activeLeg]);
 
   const selectedSegIds = useMemo(() => (sheet?.kind === "detail" ? allSegmentIdsForItem(sheet.item) : []), [sheet]);
   const selectedPoiId =
@@ -1002,6 +1007,7 @@ export function SkiApp() {
         buddies={buddyDots}
         pings={activeMapPings}
         routeLine={activeLeg?.line ?? null}
+        routeSegIds={routeSegIds}
         closedSegIds={closedSegmentIds}
         selectedSegIds={selectedSegIds}
         selectedPoiId={selectedPoiId}

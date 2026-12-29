@@ -8,6 +8,14 @@ import {
   OFFICIAL_MAP_WIDTH,
   OFFICIAL_MAP_WORLD_BOUNDS,
 } from "@/lib/official-map-warp";
+import {
+  officialTrace,
+  routeOnOfficialMap,
+  segmentPointOnOfficialMap,
+  snapToOfficialWorld,
+  type OfficialSnap,
+  type SnapHint,
+} from "@/lib/official-map-snap";
 import { LIFT_SPECS } from "@/lib/lift-specs";
 import { resort, type Difficulty, type Segment } from "@/lib/network";
 import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
@@ -31,6 +39,8 @@ export type MapFix = {
   lat: number;
   accuracy?: number;
   heading?: number | null;
+  speed?: number | null;
+  segId?: string | null;
 };
 
 export type BuddyDot = {
@@ -43,6 +53,9 @@ export type BuddyDot = {
   stale?: boolean;
   agoLabel?: string;
   unreadDmCount?: number;
+  speed?: number | null;
+  segName?: string | null;
+  segKind?: string | null;
 };
 
 export type FocusRequest = {
@@ -95,6 +108,12 @@ function buildOfficialPolylinePath(coords: readonly (readonly number[])[]): stri
   }
   return pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`).join(" ");
 }
+
+function pixelPath(pts: readonly { x: number; y: number }[]): string {
+  return pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+}
+
+type SnapMemo = { lon: number; lat: number; snap: OfficialSnap };
 
 type Tile = {
   key: string;
@@ -238,6 +257,7 @@ export function PisteMap({
   buddies,
   pings,
   routeLine,
+  routeSegIds,
   selectedSegIds,
   selectedPoiId,
   focusRequest,
@@ -257,6 +277,8 @@ export function PisteMap({
   buddies: BuddyDot[];
   pings: SessionPing[];
   routeLine: [number, number][] | null;
+  /** Segment ids of the route steps, used to follow the drawn lines on Plan Officiel. */
+  routeSegIds?: readonly string[];
   selectedSegIds: string[];
   selectedPoiId: string | null;
   focusRequest: FocusRequest | null;
@@ -334,6 +356,38 @@ export function PisteMap({
       mode === "official" ? gpsToOfficialWorld(lon, lat) : project(lon, lat),
     [base],
   );
+
+  const snapMemoRef = useRef(new Map<string, SnapMemo>());
+  const officialSkierPoint = useCallback(
+    (key: string, lon: number, lat: number, hint: SnapHint): OfficialSnap => {
+      const prev = snapMemoRef.current.get(key);
+      if (prev && prev.lon === lon && prev.lat === lat) return prev.snap;
+      const snap = snapToOfficialWorld(lon, lat, { ...hint, prevSegId: prev?.snap.segId ?? null });
+      snapMemoRef.current.set(key, { lon, lat, snap });
+      return snap;
+    },
+    [],
+  );
+  const selfPoint = useCallback(
+    (fix: MapFix, mode: BaseMap = base) =>
+      mode === "official"
+        ? officialSkierPoint("self", fix.lon, fix.lat, { speed: fix.speed, currentSegId: fix.segId })
+        : project(fix.lon, fix.lat),
+    [base, officialSkierPoint],
+  );
+  const buddyPoint = useCallback(
+    (b: BuddyDot) =>
+      base === "official"
+        ? officialSkierPoint(b.id, b.lon, b.lat, {
+            speed: b.speed,
+            currentSegName: b.segName,
+            currentSegKind: b.segKind,
+          })
+        : project(b.lon, b.lat),
+    [base, officialSkierPoint],
+  );
+  const skiersRef = useRef({ meFix, buddies });
+  skiersRef.current = { meFix, buddies };
 
   const computeFitAll = useCallback(
     (w: number, h: number, mode: BaseMap = base): View => {
@@ -447,24 +501,27 @@ export function PisteMap({
       const cy = (minY + maxY) / 2 - offsetScreenY / targetScale;
       animateTo({ cx, cy, scale: targetScale });
     } else if (focusRequest.point) {
-      const p = projectPoint(focusRequest.point.lon, focusRequest.point.lat);
+      const { lon, lat } = focusRequest.point;
+      const me = skiersRef.current.meFix;
+      const buddy = skiersRef.current.buddies.find((b) => b.lon === lon && b.lat === lat);
+      const p = buddy ? buddyPoint(buddy) : me && me.lon === lon && me.lat === lat ? selfPoint(me) : projectPoint(lon, lat);
       const desiredZoom = focusRequest.point.minZoom ?? 2.4;
       const targetScale = Math.min(maxS, Math.max(viewRef.current.scale, fitScale.current * desiredZoom));
       animateTo({ cx: p.x, cy: p.y - offsetScreenY / targetScale, scale: targetScale });
     }
-  }, [focusRequest, size.w, size.h, animateTo, projectPoint]);
+  }, [focusRequest, size.w, size.h, animateTo, projectPoint, selfPoint, buddyPoint]);
 
   // Follow user GPS ONLY when follow === true
   useEffect(() => {
     if (!follow || !meFix) return;
-    const p = projectPoint(meFix.lon, meFix.lat);
+    const p = selfPoint(meFix);
     const minFollowScale = fitScale.current * 2.1;
     setView((v) => ({
       cx: p.x,
       cy: p.y,
       scale: Math.max(v.scale, minFollowScale),
     }));
-  }, [follow, meFix, projectPoint]);
+  }, [follow, meFix, selfPoint]);
 
   const fitAll = useCallback(() => {
     onUserInteract();
@@ -551,8 +608,8 @@ export function PisteMap({
     // 1. Live markers: pings, buddies and the user's own GPS avatar.
     // When several overlap, the closest marker to the finger wins.
     let bestMarker: { hit: TapHit; d: number } | null = null;
-    const considerMarker = (hit: TapHit, lon: number, lat: number, radius: number) => {
-      const p = projectPoint(lon, lat);
+    const considerMarker = (hit: TapHit, lon: number, lat: number, radius: number, at?: { x: number; y: number }) => {
+      const p = at ?? projectPoint(lon, lat);
       const sp = toScreen(p.x, p.y);
       const d = Math.hypot(sp.x - sx, sp.y - sy);
       if (d < radius && (!bestMarker || d < bestMarker.d)) bestMarker = { hit, d };
@@ -563,11 +620,11 @@ export function PisteMap({
     }
     // Buddies (generous glove-friendly hit target for enlarged avatar badges)
     for (const b of buddies) {
-      considerMarker({ type: "peer", peerId: b.id }, b.lon, b.lat, 32);
+      considerMarker({ type: "peer", peerId: b.id }, b.lon, b.lat, 32, buddyPoint(b));
     }
     // Own GPS marker (same generous glove-friendly radius as friends)
     if (meFix) {
-      considerMarker({ type: "self" }, meFix.lon, meFix.lat, 32);
+      considerMarker({ type: "self" }, meFix.lon, meFix.lat, 32, selfPoint(meFix));
     }
     if (bestMarker) {
       const chosen: { hit: TapHit; d: number } = bestMarker;
@@ -658,17 +715,22 @@ export function PisteMap({
     if (selectedSegIds.length === 0) return null;
     const ep = endpointsOfSegments(selectedSegIds);
     if (!ep) return null;
+    if (isOfficial) {
+      const top = segmentPointOnOfficialMap(selectedSegIds, ep.top[0], ep.top[1]);
+      const bottom = segmentPointOnOfficialMap(selectedSegIds, ep.bottom[0], ep.bottom[1]);
+      return { top: { x: top.x, y: -top.y }, bottom: { x: bottom.x, y: -bottom.y } };
+    }
     return {
       top: projectPoint(ep.top[0], ep.top[1]),
       bottom: projectPoint(ep.bottom[0], ep.bottom[1]),
     };
-  }, [selectedSegIds, projectPoint]);
+  }, [selectedSegIds, projectPoint, isOfficial]);
   const tiles = useMemo(() => collectTiles(view, size, base), [view, size, base]);
 
   const routePath = useMemo(() => {
     if (!routeLine || routeLine.length < 2) return null;
     if (isOfficial) {
-      return buildOfficialPolylinePath(routeLine);
+      return pixelPath(routeOnOfficialMap(routeLine, routeSegIds));
     }
     return routeLine
       .map(([lon, lat], i) => {
@@ -676,7 +738,7 @@ export function PisteMap({
         return `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${(-p.y).toFixed(1)}`;
       })
       .join(" ");
-  }, [routeLine, isOfficial]);
+  }, [routeLine, routeSegIds, isOfficial]);
 
   const officialHighlights = useMemo(() => {
     if (!isOfficial) return null;
@@ -688,7 +750,10 @@ export function PisteMap({
               id: seg.id,
               kind: seg.kind,
               difficulty: seg.difficulty,
-              path: buildOfficialPolylinePath(seg.coords),
+              path: (() => {
+                const trace = officialTrace(seg.id);
+                return trace ? pixelPath(trace.map(([x, y]) => ({ x, y }))) : buildOfficialPolylinePath(seg.coords);
+              })(),
             }))
         : [];
     const poi = selectedPoiId ? resort.pois.find((p) => p.id === selectedPoiId) ?? null : null;
@@ -833,7 +898,7 @@ export function PisteMap({
   const drawnFoodIds = useRef<Set<string> | null>(null);
   drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
 
-  const mePt = meFix ? projectPoint(meFix.lon, meFix.lat) : null;
+  const mePt = meFix ? selfPoint(meFix) : null;
   const switchBase = useCallback(
     (next: BaseMap) => {
       if (next === base) return;
@@ -842,7 +907,7 @@ export function PisteMap({
         stopAnim();
         const fit = computeFitAll(size.w, size.h, next);
         if (follow && meFix) {
-          const p = projectPoint(meFix.lon, meFix.lat, next);
+          const p = selfPoint(meFix, next);
           commitView({ cx: p.x, cy: p.y, scale: fit.scale * 2.1 });
         } else {
           commitView(fit);
@@ -850,7 +915,7 @@ export function PisteMap({
       }
       setBase(next);
     },
-    [base, stopAnim, computeFitAll, size.w, size.h, follow, meFix, projectPoint, commitView],
+    [base, stopAnim, computeFitAll, size.w, size.h, follow, meFix, selfPoint, commitView],
   );
   const cycleBase = () => {
     if (base === "official") {
@@ -1538,7 +1603,7 @@ export function PisteMap({
 
         {/* Friends (big, unmistakable avatar badges — live halo when active, dashed ring when stale) */}
         {buddies.map((b) => {
-          const p = projectPoint(b.lon, b.lat);
+          const p = buddyPoint(b);
           const color = `var(${SKIER_VAR[b.colorIndex % SKIER_VAR.length]})`;
           const glyph = skierBadgeGlyph(b.name, b.avatar);
           const badgeText = b.stale && b.agoLabel ? `${b.name} · ${b.agoLabel}` : b.name;
