@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { AvatarFace } from "@/components/avatar-face";
+import { RdvCard, RdvPicker } from "@/components/rdv-chat";
+import { decodeRdv, encodeRdv, hasRepliedToRdv, rdvReply, type RdvSpot } from "@/lib/rdv";
 import { SKIER_AVATARS, skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
 import { formatAltitude, formatFriendSpeed, locateSkierOnDomain } from "@/lib/friend-status";
 import { generateQrSvgDataUrl } from "@/lib/qr";
@@ -89,6 +91,7 @@ export function FriendsSheet({
   onSendPing,
   onDeletePing,
   onSendMessage,
+  onGoToRdv,
   onLocateMember,
   onSelectFriend,
   onLocatePing,
@@ -118,6 +121,7 @@ export function FriendsSheet({
   onSendPing: (kind: QuickPingKind, label: string) => Promise<boolean>;
   onDeletePing?: (pingId: string) => Promise<boolean>;
   onSendMessage: (body: string) => Promise<boolean>;
+  onGoToRdv?: (spot: RdvSpot) => void;
   onLocateMember: (member: SessionMember) => void;
   onSelectFriend?: (member: SessionMember) => void;
   onLocatePing: (ping: SessionPing) => void;
@@ -132,6 +136,11 @@ export function FriendsSheet({
   const [copied, setCopied] = useState(false);
   const [chatText, setChatText] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [showRdv, setShowRdv] = useState(false);
+  const rdvRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showRdv) rdvRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [showRdv]);
   const [pingFeedback, setPingFeedback] = useState<string | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileName, setProfileName] = useState(creds?.name ?? defaultName);
@@ -778,13 +787,35 @@ export function FriendsSheet({
             ) : (
               /* Group Chat Tab */
               <div className="flex flex-col">
-                <div className="max-h-[38dvh] min-h-[200px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
+                {showRdv ? (
+                  <div ref={rdvRef} className="mb-2.5 scroll-mt-2">
+                    <RdvPicker
+                      onPropose={(spot, time) => onSendMessage(encodeRdv(spot, time))}
+                      onClose={() => setShowRdv(false)}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowRdv(true)}
+                    className="mb-2.5 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-3 text-sm font-bold text-[#0369a1] active:scale-[0.98]"
+                  >
+                    <MapPin className="size-4" />
+                    Point de rencontre
+                  </button>
+                )}
+                <div
+                  className={`space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3 ${
+                    showRdv ? "max-h-[16dvh] min-h-[72px]" : "max-h-[38dvh] min-h-[200px]"
+                  }`}
+                >
                   {groupMessages.length === 0 ? (
                     <p className="py-10 text-center text-xs text-slate-400">
                       Aucun message de groupe pour l&apos;instant. Dis à tes amis où tu es !
                     </p>
                   ) : (
-                    groupMessages.map((msg) => {
+                    groupMessages.map((msg, idx) => {
+                      const rdv = decodeRdv(msg.body);
                       const isMe = msg.memberId === creds.memberId;
                       const timeStr = new Date(msg.createdAt).toLocaleTimeString("fr-FR", {
                         hour: "2-digit",
@@ -798,15 +829,26 @@ export function FriendsSheet({
                           <span className="mb-0.5 px-1 text-[10px] font-medium text-slate-400">
                             {isMe ? "Toi" : displayNameOf(msg.memberId, msg.memberName)} · {timeStr}
                           </span>
-                          <div
-                            className={`max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${
-                              isMe
-                                ? "rounded-br-sm bg-[#0b1f3a] text-white"
-                                : "rounded-bl-sm border border-slate-200 bg-white text-slate-900"
-                            }`}
-                          >
-                            {msg.body}
-                          </div>
+                          {rdv ? (
+                            <RdvCard
+                              rdv={rdv}
+                              proposer={displayNameOf(msg.memberId, msg.memberName)}
+                              isMe={isMe}
+                              replied={hasRepliedToRdv(groupMessages, idx, creds.memberId, rdv.spot)}
+                              onGo={onGoToRdv}
+                              onComing={() => onSendMessage(rdvReply(rdv.spot))}
+                            />
+                          ) : (
+                            <div
+                              className={`max-w-[82%] rounded-2xl px-3 py-2 text-sm leading-snug ${
+                                isMe
+                                  ? "rounded-br-sm bg-[#0b1f3a] text-white"
+                                  : "rounded-bl-sm border border-slate-200 bg-white text-slate-900"
+                              }`}
+                            >
+                              {msg.body}
+                            </div>
+                          )}
                         </div>
                       );
                     })

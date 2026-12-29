@@ -94,6 +94,7 @@ import {
 } from "@/lib/friend-aliases";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 import { useSkiSession } from "@/lib/use-ski-session";
+import { RDV_PIN_PREFIX, activeRdvPins, encodeRdv, rdvSpotForMeetup, type RdvSpot } from "@/lib/rdv";
 import { getIsolaNative } from "@/lib/native-bridge";
 import {
   closedSegmentIdsOf,
@@ -791,30 +792,21 @@ export function SkiApp() {
     [resolveMemberDisplayName, session],
   );
 
+  const { sendMessage: sendSessionMessage } = session;
   const handleProposeMeetup = useCallback(
     async (friend: SessionMember, spot: MeetupRecommendation) => {
-      const display = resolveMemberDisplayName(friend.id, friend.name);
-      const firstName = display.trim().split(/\s+/)[0] || display;
-      const kind: QuickPingKind = spot.kind === "food" ? "resto" : "meet";
-      await Promise.all([
-        session.sendPing({
-          kind,
-          label: `Rendez-vous à ${spot.name} (mi-chemin)`,
-          lon: spot.lon,
-          lat: spot.lat,
-          segName: spot.name,
-        }),
-        session.sendMessage(
-          `📍 Point de rencontre proposé à ${spot.name} avec ${firstName} (Toi ~${formatDuration(spot.userSeconds)} · ${firstName} ~${formatDuration(spot.friendSeconds)})`,
-        ),
-      ]);
-      setRouteStart({ kind: "gps", label: "Ma position GPS" });
-      setRouteEnd({ kind: "point", lon: spot.lon, lat: spot.lat, label: spot.name });
-      setRouteOpen(true);
-      setSheet(null);
+      const rdvSpot = rdvSpotForMeetup(spot);
+      await sendSessionMessage(encodeRdv(rdvSpot ?? { label: spot.name }), friend.id);
     },
-    [resolveMemberDisplayName, session],
+    [sendSessionMessage],
   );
+
+  const handleGoToRdv = useCallback((spot: RdvSpot) => {
+    setRouteStart({ kind: "gps", label: "Ma position GPS" });
+    setRouteEnd({ kind: "point", lon: spot.lon, lat: spot.lat, label: spot.label, itemId: spot.id });
+    setRouteOpen(true);
+    setSheet(null);
+  }, []);
 
   const handleMapTap = useCallback(
     (hit: TapHit) => {
@@ -833,7 +825,9 @@ export function SkiApp() {
       } else if (hit.type === "self") {
         setSheet({ kind: "self" });
       } else if (hit.type === "ping") {
-        const p = session.pings.find((x) => x.id === hit.pingId);
+        const p =
+          session.pings.find((x) => x.id === hit.pingId) ??
+          activeRdvPins(session.messages, session.creds?.memberId).find((x) => x.id === hit.pingId);
         if (p) {
           setPingToast(p);
           if (p.lon != null && p.lat != null) {
@@ -842,7 +836,15 @@ export function SkiApp() {
         }
       }
     },
-    [selectCatalogItem, openFriendSheet, session.members, session.pings, triggerFocus],
+    [
+      selectCatalogItem,
+      openFriendSheet,
+      session.members,
+      session.pings,
+      session.messages,
+      session.creds?.memberId,
+      triggerFocus,
+    ],
   );
 
   const handleFollowToggle = useCallback(() => {
@@ -910,13 +912,18 @@ export function SkiApp() {
       });
   }, [session.members, session.creds?.memberId, session.unreadByFriend, nowMs, resolveMemberDisplayName]);
 
-  // Active pings from last 30 minutes for map display
+  // Active pings from last 30 minutes for map display, plus the current rendez-vous.
+  const [hiddenRdvPins, setHiddenRdvPins] = useState<ReadonlySet<string>>(() => new Set());
   const activeMapPings = useMemo(() => {
     const cutoff = Date.now() - 30 * 60 * 1000;
-    return session.pings.filter(
+    const pings = session.pings.filter(
       (p) => p.lon != null && p.lat != null && new Date(p.createdAt).getTime() >= cutoff,
     );
-  }, [session.pings]);
+    const rdvPins = activeRdvPins(session.messages, session.creds?.memberId).filter(
+      (p) => !hiddenRdvPins.has(p.id),
+    );
+    return rdvPins.length ? [...rdvPins, ...pings] : pings;
+  }, [session.pings, session.messages, session.creds?.memberId, hiddenRdvPins]);
 
   const activeLeg = useMemo(() => {
     if (!routePlan || !routePlan.ok) return null;
@@ -1241,12 +1248,18 @@ export function SkiApp() {
                 Voir
               </button>
             )}
-            {(pingToast.memberId === session.creds?.memberId || session.creds?.role === "admin") && (
+            {(pingToast.id.startsWith(RDV_PIN_PREFIX) ||
+              pingToast.memberId === session.creds?.memberId ||
+              session.creds?.role === "admin") && (
               <button
                 type="button"
                 onClick={async () => {
                   const id = pingToast.id;
                   setPingToast(null);
+                  if (id.startsWith(RDV_PIN_PREFIX)) {
+                    setHiddenRdvPins((prev) => new Set(prev).add(id));
+                    return;
+                  }
                   await session.deletePing(id);
                 }}
                 aria-label="Supprimer l'épingle"
@@ -1372,6 +1385,7 @@ export function SkiApp() {
               onRouteToFriend={handleRouteToFriend}
               onProposeMeetup={handleProposeMeetup}
               onSendPrivateMessage={handleSendPrivateMessage}
+              onGoToRdv={handleGoToRdv}
               onRenameLocal={handleRenameLocal}
               onLocateFriend={locateMember}
               onInspectFeature={selectCatalogItem}
@@ -1675,6 +1689,7 @@ export function SkiApp() {
             onSendPing={(kind, label) => session.sendPing({ kind, label })}
             onDeletePing={session.deletePing}
             onSendMessage={session.sendMessage}
+            onGoToRdv={handleGoToRdv}
             onLocateMember={locateMember}
             onSelectFriend={openFriendSheet}
             onLocatePing={locatePing}
