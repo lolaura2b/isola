@@ -1,5 +1,5 @@
 /**
- * Piste names drawn along the piste trace on the "Carte GPS" vector map
+ * Piste and lift names drawn along their trace on the "Carte GPS" vector map
  * (SVG <textPath>), instead of horizontal pill labels.
  *
  * Input points are in projected metres (y = north). Output path data is in SVG
@@ -252,7 +252,7 @@ function spanHitsSpan(a: Span, b: Span): boolean {
 export type LabelGroup<T> = {
   name: string;
   selected: boolean;
-  /** Total length of the piste, used for priority. */
+  /** Placement priority (roughly the length of the line); higher goes first. */
   lengthM: number;
   /** Text width in CSS px. */
   textPx: number;
@@ -283,8 +283,8 @@ export type LabelLayoutOptions = {
 };
 
 /**
- * Places one name per piste. The selected piste goes first and is always shown;
- * the others follow from longest to shortest and are hidden when no free stretch exists.
+ * Places one name per piste or lift. The selected one goes first and is always shown;
+ * the others follow by priority and are hidden when no free stretch exists.
  */
 export function layoutLineLabels<T>(
   groups: readonly LabelGroup<T>[],
