@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Compass, Layers, LocateFixed, Map as MapIcon, Minus, Navigation, Plus } from "lucide-react";
-import { project, unproject } from "@/lib/geo";
+import { haversine, project, unproject } from "@/lib/geo";
 import {
   gpsToOfficialWorld,
   OFFICIAL_MAP_HEIGHT,
@@ -18,7 +18,8 @@ import {
 } from "@/lib/official-map-snap";
 import { LIFT_SPECS } from "@/lib/lift-specs";
 import { resort, type Difficulty, type Segment } from "@/lib/network";
-import { QUICK_PINGS, type SessionPing } from "@/lib/sessions-types";
+import { type SessionPing } from "@/lib/sessions-types";
+import { isSos, pingGlyph as pingEmoji } from "@/lib/sos";
 import { SKIER_VAR } from "@/lib/ski";
 import { endpointsOfSegments, type GeoBounds } from "@/lib/domain-helpers";
 import { AvatarFaceSvg } from "@/components/avatar-face";
@@ -241,9 +242,6 @@ function pisteStrokeColor(d: Difficulty | null): string {
   }
 }
 
-function pingEmoji(kind: string): string {
-  return QUICK_PINGS.find((p) => p.kind === kind)?.emoji ?? "📍";
-}
 
 type ProjectedSeg = {
   seg: Segment;
@@ -393,6 +391,28 @@ export function PisteMap({
           })
         : project(b.lon, b.lat),
     [base, officialSkierPoint],
+  );
+  /** SOS sits on the sender's avatar when they are still there, so both maps agree. */
+  const sosPoint = useCallback(
+    (ping: SessionPing) => {
+      const lon = ping.lon!;
+      const lat = ping.lat!;
+      const raw =
+        base === "official"
+          ? officialSkierPoint(`sos:${ping.id}`, lon, lat, { currentSegName: ping.segName })
+          : project(lon, lat);
+      const buddy = buddies.find((b) => b.id === ping.memberId);
+      const owner = buddy
+        ? { lon: buddy.lon, lat: buddy.lat, at: buddyPoint(buddy) }
+        : meFix
+          ? { lon: meFix.lon, lat: meFix.lat, at: selfPoint(meFix) }
+          : null;
+      if (owner && haversine(owner.lon, owner.lat, lon, lat) < 40) {
+        return { x: owner.at.x, y: owner.at.y, onAvatar: true };
+      }
+      return { x: raw.x, y: raw.y, onAvatar: false };
+    },
+    [base, buddies, buddyPoint, meFix, officialSkierPoint, selfPoint],
   );
   const skiersRef = useRef({ meFix, buddies });
   skiersRef.current = { meFix, buddies };
@@ -624,6 +644,12 @@ export function PisteMap({
     };
     for (const ping of pings) {
       if (ping.lon == null || ping.lat == null) continue;
+      if (isSos(ping)) {
+        const s = sosPoint(ping);
+        const at = s.onAvatar ? { x: s.x, y: s.y - 34 / viewRef.current.scale } : s;
+        considerMarker({ type: "ping", pingId: ping.id }, ping.lon, ping.lat, 26, at);
+        continue;
+      }
       considerMarker({ type: "ping", pingId: ping.id }, ping.lon, ping.lat, 26);
     }
     // Buddies (generous glove-friendly hit target for enlarged avatar badges)
@@ -1689,10 +1715,9 @@ export function PisteMap({
 
         {/* Active Quick Pings on Map */}
         {pings.map((ping) => {
-          if (ping.lon == null || ping.lat == null) return null;
+          if (ping.lon == null || ping.lat == null || isSos(ping)) return null;
           const p = projectPoint(ping.lon, ping.lat);
-          const isUrgent = ping.kind === "help";
-          const fill = isUrgent ? "#dc2626" : "#0e7c9b";
+          const fill = "#0e7c9b";
           return (
             <g key={ping.id}>
               <circle
@@ -1941,6 +1966,42 @@ export function PisteMap({
             </g>
           );
         })()}
+
+        {/* SOS alerts, drawn above the avatars */}
+        {pings.map((ping) => {
+          if (!isSos(ping) || ping.lon == null || ping.lat == null) return null;
+          const s = sosPoint(ping);
+          const cy = -s.y;
+          const pillY = s.onAvatar ? cy + px(22) : cy - px(12);
+          const ringR = s.onAvatar ? 22 : 20;
+          return (
+            <g key={ping.id} data-sos-marker="true" style={{ pointerEvents: "none" }}>
+              <circle cx={s.x} cy={cy} r={px(ringR)} fill="none" stroke="#dc2626" strokeWidth={px(6)} className="animate-sos-pulse" />
+              <circle cx={s.x} cy={cy} r={px(ringR)} fill="none" stroke="#dc2626" strokeWidth={px(6)} className="animate-sos-pulse" style={{ animationDelay: "-0.55s" }} />
+              <circle cx={s.x} cy={cy} r={px(ringR)} fill="none" stroke="#dc2626" strokeWidth={px(4)} />
+              <rect
+                x={s.x - px(24)}
+                y={pillY}
+                width={px(48)}
+                height={px(24)}
+                rx={px(12)}
+                fill="#dc2626"
+                stroke="#ffffff"
+                strokeWidth={px(2.2)}
+              />
+              <text
+                x={s.x}
+                y={pillY + px(17)}
+                textAnchor="middle"
+                fontSize={px(14)}
+                fontWeight={900}
+                fill="#ffffff"
+              >
+                SOS
+              </text>
+            </g>
+          );
+        })}
       </svg>
 
       {/* Right-side Glove-Friendly Floating Map Controls */}

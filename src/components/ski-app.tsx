@@ -62,7 +62,6 @@ import {
   type SkierLevel,
 } from "@/lib/network";
 import {
-  QUICK_PINGS,
   formatRelativeTime,
   type QuickPingKind,
   type SessionFixInput,
@@ -90,6 +89,9 @@ import {
 } from "@/lib/friend-aliases";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 import { useSkiSession } from "@/lib/use-ski-session";
+import { SosAlert, SosMineBanner } from "@/components/sos";
+import { isSos, pingGlyph, sosFirstName, sosPayload } from "@/lib/sos";
+import { useSos } from "@/lib/use-sos";
 import { RDV_PIN_PREFIX, activeRdvPins, encodeRdv, rdvSpotForMeetup, type RdvSpot } from "@/lib/rdv";
 import { getIsolaNative } from "@/lib/native-bridge";
 import {
@@ -226,12 +228,17 @@ export function SkiApp() {
     gpsActive: gpsEnabled,
     latestFixRef: latestSessionFixRef,
     onNewPing: (ping) => {
+      if (isSos(ping)) return;
       setPingToast(ping);
       window.setTimeout(() => {
         setPingToast((cur) => (cur?.id === ping.id ? null : cur));
       }, 9000);
     },
   });
+
+  const sos = useSos(session.pings, session.members, session.creds?.memberId);
+  const { reopenSos } = sos;
+  const [sosSlot, setSosSlot] = useState<HTMLDivElement | null>(null);
 
   const notifyFixRef = useRef(session.notifyFix);
   notifyFixRef.current = session.notifyFix;
@@ -683,6 +690,11 @@ export function SkiApp() {
         const p =
           session.pings.find((x) => x.id === hit.pingId) ??
           activeRdvPins(session.messages, session.creds?.memberId).find((x) => x.id === hit.pingId);
+        if (p && isSos(p)) {
+          if (p.memberId === session.creds?.memberId) setSheet({ kind: "friends" });
+          else reopenSos(p.id);
+          return;
+        }
         if (p) {
           setPingToast(p);
           if (p.lon != null && p.lat != null) {
@@ -699,6 +711,7 @@ export function SkiApp() {
       session.messages,
       session.creds?.memberId,
       triggerFocus,
+      reopenSos,
     ],
   );
 
@@ -772,13 +785,14 @@ export function SkiApp() {
   const activeMapPings = useMemo(() => {
     const cutoff = Date.now() - 30 * 60 * 1000;
     const pings = session.pings.filter(
-      (p) => p.lon != null && p.lat != null && new Date(p.createdAt).getTime() >= cutoff,
+      (p) => !isSos(p) && p.lon != null && p.lat != null && new Date(p.createdAt).getTime() >= cutoff,
     );
     const rdvPins = activeRdvPins(session.messages, session.creds?.memberId).filter(
       (p) => !hiddenRdvPins.has(p.id),
     );
-    return rdvPins.length ? [...rdvPins, ...pings] : pings;
-  }, [session.pings, session.messages, session.creds?.memberId, hiddenRdvPins]);
+    const pins = rdvPins.length ? [...rdvPins, ...pings] : pings;
+    return sos.all.length ? [...pins, ...sos.all] : pins;
+  }, [session.pings, session.messages, session.creds?.memberId, hiddenRdvPins, sos.all]);
 
   const activeLeg = useMemo(() => {
     if (!routePlan || !routePlan.ok) return null;
@@ -1079,12 +1093,17 @@ export function SkiApp() {
           </div>
         </div>
 
+        <div ref={setSosSlot} className="empty:hidden" />
+        {sos.mine && sheet?.kind !== "friends" && (
+          <SosMineBanner onOpen={() => setSheet({ kind: "friends" })} />
+        )}
+
         {/* Incoming Ping Toast */}
         {pingToast && (
           <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[#0ea5e9]/30 bg-[#0b1f3a] px-3.5 py-2.5 text-white shadow-xl">
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-bold">
-                {QUICK_PINGS.find((q) => q.kind === pingToast.kind)?.emoji ?? "📍"}{" "}
+                {pingGlyph(pingToast.kind)}{" "}
                 {resolveMemberDisplayName(pingToast.memberId, pingToast.memberName)} · {pingToast.label}
               </p>
               {pingToast.segName && (
@@ -1553,7 +1572,10 @@ export function SkiApp() {
             onUpdateProfile={handleUpdateProfile}
             onLeave={session.leave}
             onKick={session.kick}
-            onSendPing={(kind, label) => session.sendPing({ kind, label })}
+            onSendSos={() => {
+              if (!gpsEnabled) setGpsEnabled(true);
+              return session.sendPing(sosPayload(latestSessionFixRef.current));
+            }}
             onDeletePing={session.deletePing}
             onSendMessage={session.sendMessage}
             onGoToRdv={handleGoToRdv}
@@ -1719,6 +1741,33 @@ export function SkiApp() {
       </div>
 
       {/* Bottom Navigation Bar (4 Glove-Friendly Tabs) */}
+      <SosAlert
+        alerts={sos.others}
+        me={
+          meFix ??
+          (() => {
+            const m = session.members.find((x) => x.id === session.creds?.memberId);
+            return m?.lon != null && m.lat != null ? { lon: m.lon, lat: m.lat } : null;
+          })()
+        }
+        nameOf={resolveMemberDisplayName}
+        reopenId={sos.reopen}
+        slot={sosSlot}
+        onGo={(p) => {
+          if (p.lon == null || p.lat == null) return;
+          const name = sosFirstName(resolveMemberDisplayName(p.memberId, p.memberName));
+          setRouteStart({ kind: "gps", label: "Ma position GPS" });
+          setRouteEnd({ kind: "point", lon: p.lon, lat: p.lat, label: `SOS · ${name}` });
+          setRouteOpen(true);
+          setSheet(null);
+        }}
+        onShow={(p) => {
+          if (p.lon == null || p.lat == null) return;
+          setSheet(null);
+          triggerFocus({ point: { lon: p.lon, lat: p.lat, minZoom: 3.0 }, bottomPad: 80 });
+        }}
+      />
+
       <nav className="absolute inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,29,42,0.06)] backdrop-blur-md">
         <div className="mx-auto grid h-[64px] max-w-lg grid-cols-4 px-2">
           <NavTab

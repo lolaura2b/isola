@@ -11,6 +11,7 @@ import {
 } from "@/lib/sessions-types";
 
 import { getIsolaNative } from "@/lib/native-bridge";
+import { PingOverrides, isSos } from "@/lib/sos";
 import {
   FixUploadGate,
   GroupMotion,
@@ -115,6 +116,7 @@ export function useSkiSession(options: {
   const openDmFriendIdRef = useRef<string | null>(null);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const seenPingIdsRef = useRef<Set<string>>(new Set());
+  const pingOverridesRef = useRef(new PingOverrides());
   const initializedFeedRef = useRef(false);
   const onNewPingRef = useRef(options.onNewPing);
   onNewPingRef.current = options.onNewPing;
@@ -151,6 +153,7 @@ export function useSkiSession(options: {
     saveStoredCreds(null);
     setMembers([]);
     setPings([]);
+    pingOverridesRef.current.clear();
     setMessages([]);
     setSyncStatus("idle");
     setUnreadGroupChat(0);
@@ -209,7 +212,10 @@ export function useSkiSession(options: {
 
         const nowMs = Date.now();
         motionRef.current.update(data.members, nowMs);
-        const freshPings = data.pings.filter((p) => isPingFresh(p.createdAt, nowMs));
+        const freshPings = pingOverridesRef.current.apply(
+          (data.pings ?? []).filter((p) => isPingFresh(p.createdAt, nowMs)),
+          startMs,
+        );
 
         setMembers(data.members);
         setPings(freshPings);
@@ -523,7 +529,15 @@ export function useSkiSession(options: {
           segName: input.segName ?? options.latestFixRef.current?.segName ?? null,
         });
         seenPingIdsRef.current.add(ping.id);
-        setPings((prev) => [ping, ...prev.filter((p) => p.id !== ping.id)].slice(0, 25));
+        pingOverridesRef.current.add(ping);
+        setPings((prev) =>
+          [
+            ping,
+            ...prev.filter(
+              (p) => p.id !== ping.id && !(isSos(ping) && isSos(p) && p.memberId === ping.memberId),
+            ),
+          ].slice(0, 25),
+        );
         return true;
       } catch (err) {
         setError((err as Error).message);
@@ -544,7 +558,15 @@ export function useSkiSession(options: {
           token: creds.token,
           pingId,
         });
-        setPings((prev) => prev.filter((p) => p.id !== pingId));
+        pingOverridesRef.current.remove(pingId);
+        setPings((prev) => {
+          const target = prev.find((p) => p.id === pingId);
+          return prev.filter(
+            (p) =>
+              p.id !== pingId &&
+              !(target && isSos(target) && isSos(p) && p.memberId === target.memberId),
+          );
+        });
         return true;
       } catch (err) {
         setError((err as Error).message);
