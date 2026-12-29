@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         setupBackNavigation()
 
+        if (savedInstanceState == null) SosAlarm.handleIntent(this, intent)
         val initialUrl = extractDeepLinkUrl(intent) ?: BASE_URL
         webView.loadUrl(initialUrl)
 
@@ -91,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        SosAlarm.handleIntent(this, intent)
         val deepUrl = extractDeepLinkUrl(intent)
         if (deepUrl != null) {
             webView.loadUrl(deepUrl)
@@ -100,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         IsolaLocationService.isAppInForeground = true
+        SosAlarm.clear(this)
         IsolaLocationService.locationCallback = { loc ->
             runOnUiThread { pushLocationToWebView(loc) }
         }
@@ -459,6 +462,22 @@ class MainActivity : AppCompatActivity() {
     inner class IsolaNativeBridge {
         @JavascriptInterface
         fun getPlatform(): String = "android"
+
+        @JavascriptInterface
+        fun sosAlarmSupported(): Boolean = true
+
+        @JavascriptInterface
+        fun markSosSeen(id: String?) {
+            try { SosAlarm.markSeen(applicationContext, id) } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun sosWasAlarmed(id: String?): Boolean =
+            try { SosAlarm.wasAlarmed(applicationContext, id) } catch (_: Exception) { false }
+
+        @JavascriptInterface
+        fun takeSosOpen(): String =
+            try { SosAlarm.takeOpen() } catch (_: Exception) { "" }
 
         @JavascriptInterface
         fun setSession(json: String?) {

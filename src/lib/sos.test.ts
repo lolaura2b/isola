@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import type { Sql } from "./db.ts";
+import type { IsolaNativeApi } from "./native-bridge.ts";
+import { markNativeSosSeen, nativeSos, pageSosAlarmIds, takeNativeSosOpen } from "./sos-native.ts";
 import {
   createSession,
   deletePing,
@@ -205,5 +207,46 @@ describe("SOS helpers", () => {
     o.remove(p.id, 200);
     assert.deepEqual(o.apply([p], 190), []);
     assert.deepEqual(o.apply([], 210), []);
+  });
+});
+
+describe("SOS on the Android app", () => {
+  const fake = (over: Partial<IsolaNativeApi> = {}): IsolaNativeApi => ({
+    sosAlarmSupported: () => true,
+    isForeground: () => true,
+    isTrackingEnabled: () => true,
+    sosWasAlarmed: () => false,
+    ...over,
+  });
+
+  it("keeps the page alarm on browsers and older apps", () => {
+    assert.equal(nativeSos(null), null);
+    assert.equal(nativeSos({ getPlatform: () => "android" }), null);
+    assert.deepEqual(pageSosAlarmIds(["a"], null), ["a"]);
+  });
+
+  it("leaves the alarm to the app in the background", () => {
+    const bg = nativeSos(fake({ isForeground: () => false }));
+    assert.ok(bg);
+    assert.deepEqual(pageSosAlarmIds(["a"], bg), []);
+    const off = fake({ isForeground: () => false, isTrackingEnabled: () => false });
+    assert.deepEqual(pageSosAlarmIds(["a"], off), ["a"]);
+  });
+
+  it("does not ring again for an SOS the app already rang", () => {
+    const api = fake({ sosWasAlarmed: (id) => id === "a" });
+    assert.deepEqual(pageSosAlarmIds(["a", "b"], api), ["b"]);
+  });
+
+  it("tells the app which SOS were shown and reads the tapped one", () => {
+    const seen: string[] = [];
+    markNativeSosSeen(["a"], fake({ markSosSeen: (id) => seen.push(id) }));
+    markNativeSosSeen(
+      ["b"],
+      fake({ isForeground: () => false, markSosSeen: (id) => seen.push(id) }),
+    );
+    assert.deepEqual(seen, ["a"]);
+    assert.equal(takeNativeSosOpen(fake({ takeSosOpen: () => "a" })), "a");
+    assert.equal(takeNativeSosOpen(fake({ takeSosOpen: () => "" })), null);
   });
 });

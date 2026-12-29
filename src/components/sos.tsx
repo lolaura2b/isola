@@ -4,6 +4,7 @@ import { ChevronUp, MapPin, Navigation, Siren } from "lucide-react";
 import { formatRelativeTime, type SessionPing } from "@/lib/sessions-types";
 import { sosDistanceLabel, sosFirstName } from "@/lib/sos";
 import { loadSeenSos, saveSeenSos, startSosAlarm } from "@/lib/sos-alarm";
+import { markNativeSosSeen, nativeSos, pageSosAlarmIds, takeNativeSosOpen } from "@/lib/sos-native";
 
 const CONFIRM_GUARD_MS = 600;
 const CONFIRM_TIMEOUT_MS = 12_000;
@@ -158,8 +159,54 @@ export function SosAlert({
     if (reopenId) setOpen(reopenId.id);
   }, [reopenId]);
 
+  const [nativeTick, setNativeTick] = useState(0);
+  const [fromNotif, setFromNotif] = useState<string | null>(null);
+  const onShowRef = useRef(onShow);
+  onShowRef.current = onShow;
+
+  useEffect(() => {
+    const api = nativeSos();
+    if (!api) return;
+    const sync = () => {
+      const id = takeNativeSosOpen(api);
+      if (id) setFromNotif(id);
+      setNativeTick((n) => n + 1);
+    };
+    sync();
+    window.addEventListener("isola-native-foreground", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("isola-native-foreground", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!fromNotif) return;
+    const t = window.setTimeout(() => setFromNotif(null), 30_000);
+    return () => window.clearTimeout(t);
+  }, [fromNotif]);
+
+  const alertsKey = alerts.map((a) => a.id).join(",");
+  useEffect(() => {
+    if (!alertsKey) return;
+    markNativeSosSeen(alertsKey.split(","), nativeSos());
+  }, [alertsKey, nativeTick]);
+
+  useEffect(() => {
+    if (!fromNotif) return;
+    const target = alerts.find((a) => a.id === fromNotif);
+    if (!target) return;
+    setFromNotif(null);
+    setOpen(target.id);
+    onShowRef.current(target);
+  }, [fromNotif, alerts]);
+
   const ringing = ready ? alerts.filter((a) => !seen.has(a.id)) : [];
-  const ringingKey = ringing.map((a) => a.id).join(",");
+  const ringingKey = pageSosAlarmIds(
+    ringing.map((a) => a.id),
+    ringing.length ? nativeSos() : null,
+  ).join(",");
   useEffect(() => {
     if (!ringingKey) return;
     return startSosAlarm();

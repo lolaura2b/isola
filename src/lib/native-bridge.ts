@@ -10,6 +10,11 @@ export interface NativeFix {
 
 export interface IsolaNativeApi {
   getPlatform?: () => string;
+  /** Android app that rings the SOS alarm itself while in the background. */
+  sosAlarmSupported?: () => boolean;
+  markSosSeen?: (id: string) => void;
+  sosWasAlarmed?: (id: string) => boolean;
+  takeSosOpen?: () => string;
   setSession?: (json: string) => void;
   setTrackingEnabled?: (enabled: boolean) => void;
   isTrackingEnabled?: () => boolean;
