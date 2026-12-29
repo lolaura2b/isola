@@ -22,15 +22,15 @@ import { SKIER_AVATARS, skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
 import { formatAltitude, formatFriendSpeed, locateSkierOnDomain } from "@/lib/friend-status";
 import { generateQrSvgDataUrl } from "@/lib/qr";
 import {
-  QUICK_PINGS,
   formatRelativeTime,
-  type QuickPingKind,
   type SessionCredentials,
   type SessionMember,
   type SessionMessage,
   type SessionPing,
 } from "@/lib/sessions-types";
 import { SKIER_BG, normalizeCode } from "@/lib/ski";
+import { activeSos, isSos, pingGlyph } from "@/lib/sos";
+import { SosControl } from "@/components/sos";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 
 function AvatarPicker({
@@ -88,7 +88,7 @@ export function FriendsSheet({
   onUpdateProfile,
   onLeave,
   onKick,
-  onSendPing,
+  onSendSos,
   onDeletePing,
   onSendMessage,
   onGoToRdv,
@@ -118,7 +118,7 @@ export function FriendsSheet({
   onUpdateProfile?: (input: { name?: string; avatar?: AvatarId | null }) => Promise<unknown>;
   onLeave: () => Promise<void>;
   onKick: (targetId: string) => Promise<void>;
-  onSendPing: (kind: QuickPingKind, label: string) => Promise<boolean>;
+  onSendSos: () => Promise<boolean>;
   onDeletePing?: (pingId: string) => Promise<boolean>;
   onSendMessage: (body: string) => Promise<boolean>;
   onGoToRdv?: (spot: RdvSpot) => void;
@@ -141,7 +141,6 @@ export function FriendsSheet({
   useEffect(() => {
     if (showRdv) rdvRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [showRdv]);
-  const [pingFeedback, setPingFeedback] = useState<string | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileName, setProfileName] = useState(creds?.name ?? defaultName);
   const [profileAvatar, setProfileAvatar] = useState<AvatarId | null>(
@@ -224,14 +223,6 @@ export function FriendsSheet({
     await handleCopyInvite();
   };
 
-  const handleQuickPing = async (kind: QuickPingKind, label: string) => {
-    const ok = await onSendPing(kind, label);
-    if (ok) {
-      setPingFeedback(`Ping « ${label} » envoyé !`);
-      window.setTimeout(() => setPingFeedback(null), 2400);
-    }
-  };
-
   const handleSubmitMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatText.trim() || sendingMsg) return;
@@ -265,6 +256,10 @@ export function FriendsSheet({
   const meAvatar = (meMember?.avatar ?? creds?.avatar ?? defaultAvatar) as AvatarId | null;
   const meGlyph = skierBadgeGlyph(meDisplayName, meAvatar);
   const groupMessages = messages.filter((m) => !m.recipientId);
+  const mySos = creds
+    ? (activeSos(pings, members, nowMs).find((p) => p.memberId === creds.memberId) ?? null)
+    : null;
+  const pins = pings.filter((p) => !isSos(p));
 
   return (
     <div
@@ -290,8 +285,8 @@ export function FriendsSheet({
                 {creds
                   ? syncStatus === "retrying"
                     ? "Réseau faible · reconnexion auto…"
-                    : `${members.length} / 8 skieurs · synchro temps réel`
-                  : "Partage ta position, pings rapides et chat"}
+                    : `${members.length} / 8 skieurs`
+                  : "Partage ta position et discute avec tes amis"}
               </p>
             </div>
           </div>
@@ -548,7 +543,7 @@ export function FriendsSheet({
               </div>
             )}
 
-            {/* Sub-tabs: Skiers & Pings | Group Chat */}
+            {/* Sub-tabs: Skiers | Group Chat */}
             <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
               <button
                 type="button"
@@ -558,7 +553,7 @@ export function FriendsSheet({
                 }`}
               >
                 <Users className="size-3.5" />
-                Skieurs & Pings ({members.length})
+                Skieurs ({members.length})
               </button>
               <button
                 type="button"
@@ -579,43 +574,25 @@ export function FriendsSheet({
 
             {tab === "skiers" ? (
               <div className="space-y-3.5">
-                {/* 1-Tap Quick Pings */}
-                <div>
-                  <p className="mb-1.5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Pings rapides (avec ta position)
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {QUICK_PINGS.map((p) => (
-                      <button
-                        key={p.kind}
-                        type="button"
-                        onClick={() => void handleQuickPing(p.kind, p.label)}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
-                          p.urgent
-                            ? "border-red-200 bg-red-50 text-red-700"
-                            : "border-slate-200 bg-white text-slate-800 hover:border-[#0ea5e9]"
-                        }`}
-                      >
-                        <span>{p.emoji}</span>
-                        {p.shortLabel}
-                      </button>
-                    ))}
-                  </div>
-                  {pingFeedback && (
-                    <p className="mt-1.5 text-xs font-semibold text-emerald-700">{pingFeedback}</p>
-                  )}
-                </div>
+                {/* SOS envoyé : reste en haut pour être bien visible */}
+                {mySos && (
+                  <SosControl
+                    mine={mySos}
+                    onSend={onSendSos}
+                    onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
+                  />
+                )}
 
-                {/* Recent Pings */}
-                {pings.length > 0 && (
+                {/* Map pins */}
+                {pins.length > 0 && (
                   <div>
                     <p className="mb-1.5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                      Derniers pings
+                      Épingles sur la carte
                     </p>
                     <div className="space-y-1.5">
-                      {pings.slice(0, 4).map((ping) => {
+                      {pins.slice(0, 4).map((ping) => {
                         const rel = formatRelativeTime(ping.createdAt, nowMs);
-                        const emoji = QUICK_PINGS.find((q) => q.kind === ping.kind)?.emoji ?? "📍";
+                        const emoji = pingGlyph(ping.kind);
                         const canDelete = Boolean(
                           onDeletePing &&
                             (ping.memberId === creds.memberId || creds.role === "admin"),
@@ -773,6 +750,15 @@ export function FriendsSheet({
                     })}
                   </div>
                 </div>
+
+                {/* Petit SOS discret, juste au-dessus de « Quitter la session » */}
+                {!mySos && (
+                  <SosControl
+                    mine={mySos}
+                    onSend={onSendSos}
+                    onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
+                  />
+                )}
 
                 {/* Leave Session */}
                 <button

@@ -397,7 +397,7 @@ export async function syncSession(
       FROM ski_pings
       WHERE session_code = ${session.code}
         AND created_at > NOW() - INTERVAL '30 minutes'
-      ORDER BY created_at DESC
+      ORDER BY (kind = 'help') DESC, created_at DESC
       LIMIT 25
     `,
     loadMessages(),
@@ -415,7 +415,9 @@ export async function syncSession(
       colorIndex: Number(member.color_index) || 0,
     },
     members: members.map(mapMember),
-    pings: pings.map(mapPing),
+    pings: pings
+      .map(mapPing)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     messages: messages.reverse().map(mapMessage),
   };
 }
@@ -445,6 +447,14 @@ export async function sendPing(
   const lat = input.lat != null && Number.isFinite(input.lat) ? input.lat : member.lat;
   const segName = input.segName ?? member.seg_name ?? null;
 
+  // One live SOS per skier.
+  if (kind === "help") {
+    await sql`
+      DELETE FROM ski_pings
+      WHERE session_code = ${session.code} AND member_id = ${member.id} AND kind = 'help'
+    `;
+  }
+
   const rows = await sql<PingRow>`
     INSERT INTO ski_pings (id, session_code, member_id, member_name, color_index, kind, label, lon, lat, seg_name)
     VALUES (${id}, ${session.code}, ${member.id}, ${member.name}, ${member.color_index}, ${kind}, ${label}, ${lon}, ${lat}, ${segName})
@@ -469,8 +479,8 @@ export async function deletePing(
     throw new SessionError(400, "INVALID_PING", "Épingle introuvable.");
   }
 
-  const rows = await sql<{ id: string; member_id: string }>`
-    SELECT id, member_id
+  const rows = await sql<{ id: string; member_id: string; kind: string }>`
+    SELECT id, member_id, kind
     FROM ski_pings
     WHERE id = ${pingId} AND session_code = ${session.code}
   `;
@@ -483,6 +493,15 @@ export async function deletePing(
       "FORBIDDEN",
       "Seul l'auteur ou l'organisateur peut supprimer cette épingle.",
     );
+  }
+
+  if (rows[0].kind === "help") {
+    // Cancelling an SOS also clears any older duplicate from the same skier.
+    await sql`
+      DELETE FROM ski_pings
+      WHERE session_code = ${session.code} AND member_id = ${rows[0].member_id} AND kind = 'help'
+    `;
+    return { ok: true, deletedId: pingId };
   }
 
   await sql`

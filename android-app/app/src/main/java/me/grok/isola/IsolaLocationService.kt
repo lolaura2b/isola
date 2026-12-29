@@ -158,6 +158,7 @@ class IsolaLocationService : Service() {
         super.onCreate()
         instance = this
         createNotificationChannels()
+        SosAlarm.createChannel(this)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
     }
 
@@ -221,6 +222,7 @@ class IsolaLocationService : Service() {
 
     private fun cleanup() {
         isRunning = false
+        SosAlarm.clear(this)
         try {
             locationManager?.removeUpdates(gpsListener)
             locationManager?.removeUpdates(networkListener)
@@ -414,7 +416,11 @@ class IsolaLocationService : Service() {
     }
 
     private fun syncActiveSessionToServer() {
-        val session = SessionPrefs.getSession(this) ?: return
+        val session = SessionPrefs.getSession(this)
+        if (session == null) {
+            SosAlarm.clearIfActive(this)
+            return
+        }
         val loc = lastLocation
         val now = System.currentTimeMillis()
 
@@ -473,6 +479,7 @@ class IsolaLocationService : Service() {
                 }
             } else if (code == 401 || code == 404 || code == 410) {
                 SessionPrefs.clearSession(this)
+                SosAlarm.clear(this)
                 seenMessageIds.clear()
                 seenPingIds.clear()
                 alertsInitialized = false
@@ -511,6 +518,7 @@ class IsolaLocationService : Service() {
 
         val messagesArr = data.optJSONArray("messages")
         val pingsArr = data.optJSONArray("pings")
+        SosAlarm.onSync(this, session.memberId, pingsArr, memberNames)
 
         if (!alertsInitialized) {
             // First sync after service start or session change: seed seen IDs without spamming old history
@@ -561,6 +569,7 @@ class IsolaLocationService : Service() {
 
                 val senderId = ping.optString("memberId", "")
                 if (senderId == session.memberId) continue
+                if (SosAlarm.isSos(ping)) continue
 
                 val senderName = memberNames[senderId]
                     ?: ping.optString("memberName", "Skieur")
