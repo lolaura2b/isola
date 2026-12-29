@@ -154,17 +154,17 @@ export function buildDirectionArrows(
 /* Style config: change DIRECTION_ARROW_STYLE to swap the arrow look.   */
 /* ------------------------------------------------------------------ */
 
-export type DirectionArrowStyleName = "white-chevron" | "side-chevron" | "badge-arrow";
+export type DirectionArrowStyleName = "white-chevron" | "side-chevron" | "badge-arrow" | "line-triangle";
 
 export type DirectionArrowStyle = {
   name: DirectionArrowStyleName;
-  /** chevron = open ">"; badge = round pastille with a triangle. */
-  shape: "chevron" | "badge";
+  /** chevron = open ">"; badge = round pastille with a triangle; triangle = plain filled isosceles triangle. */
+  shape: "chevron" | "badge" | "triangle";
   /** Lateral offset from the line centre, CSS px (0 = drawn on the line). */
   sideOffsetPx: number;
-  /** Tip-to-back length of the chevron, CSS px. */
+  /** Tip-to-back length of the glyph, CSS px. */
   sizePx: number;
-  /** Full width of the chevron across the line, CSS px. */
+  /** Full width of the glyph across the line, CSS px. */
   widthPx: number;
   strokePx: number;
   /** "white" = white glyph; "line" = glyph in the piste / lift colour. */
@@ -202,10 +202,20 @@ export const DIRECTION_ARROW_STYLES: Record<DirectionArrowStyleName, DirectionAr
     strokePx: 1.4,
     color: "line",
   },
+  /** D: small plain filled triangle on the line (~1.8x line width long, ~1.6x wide), in the piste / lift colour, no outline. */
+  "line-triangle": {
+    name: "line-triangle",
+    shape: "triangle",
+    sideOffsetPx: 0,
+    sizePx: 11,
+    widthPx: 10,
+    strokePx: 0,
+    color: "line",
+  },
 };
 
-/** Active style: A, white chevrons drawn on top of the line. */
-export const DIRECTION_ARROW_STYLE: DirectionArrowStyle = DIRECTION_ARROW_STYLES["white-chevron"];
+/** Active style: small plain triangle in the line colour, sitting on the line. */
+export const DIRECTION_ARROW_STYLE: DirectionArrowStyle = DIRECTION_ARROW_STYLES["line-triangle"];
 
 /**
  * SVG path "d" for a set of arrows in the given style, in SVG world units.
@@ -227,7 +237,13 @@ export function arrowPathData(
     const ox = a.x + -sin * px(style.sideOffsetPx);
     const oy = a.y + cos * px(style.sideOffsetPx);
     const at = (u: number, v: number) => f(ox + u * cos - v * sin) + "," + f(oy + u * sin + v * cos);
-    if (style.shape === "badge") {
+    if (style.shape === "triangle") {
+      // Plain isosceles triangle: tip in front, flat base behind, centred on the arrow point.
+      const tip = px(style.sizePx) * 0.5;
+      const back = -px(style.sizePx) * 0.5;
+      const half = px(style.widthPx) / 2;
+      parts.push("M" + at(tip, 0) + "L" + at(back, -half) + "L" + at(back, half) + "Z");
+    } else if (style.shape === "badge") {
       const r = px(style.sizePx);
       parts.push(
         "M" + f(ox - r) + "," + f(oy) + "a" + f(r) + "," + f(r) + " 0 1,0 " + f(2 * r) + ",0a" + f(r) + "," + f(r) + " 0 1,0 " + f(-2 * r) + ",0Z",
@@ -259,4 +275,73 @@ export function badgeGlyphPathData(
     parts.push("M" + at(r * 0.55, 0) + "L" + at(-r * 0.4, -r * 0.5) + "L" + at(-r * 0.4, r * 0.5) + "Z");
   }
   return parts.join("");
+}
+
+/** Axis-aligned label box in SVG world coordinates (centre + full size). */
+export type ArrowLabelBox = { cx: number; cy: number; w: number; h: number };
+
+function pointAtDistance(pts: ArrowPoint[], dist: number): { x: number; y: number; angle: number } | null {
+  let walked = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-6) continue;
+    if (dist <= walked + len + 1e-6 || i === pts.length - 1) {
+      const f = Math.max(0, Math.min(1, (dist - walked) / len));
+      return {
+        x: a.x + (b.x - a.x) * f,
+        y: a.y + (b.y - a.y) * f,
+        angle: (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI,
+      };
+    }
+    walked += len;
+  }
+  return null;
+}
+
+function hitsBox(x: number, y: number, box: ArrowLabelBox, padX: number, padY: number): boolean {
+  return Math.abs(x - box.cx) < box.w / 2 + padX && Math.abs(y - box.cy) < box.h / 2 + padY;
+}
+
+/**
+ * Name labels (piste pills, lift badges) are drawn centred on the middle of their
+ * segment, exactly where a single mid-segment arrow sits, and they are painted on
+ * top of the arrows. Move any arrow hidden under a label along its own line to the
+ * nearest free spot (keeping the travel direction), so it stays visible.
+ * halfLenPx / halfWidthPx: half extents of the glyph. px converts CSS px to world units.
+ */
+export function nudgeArrowsOffLabels<T extends DirectionArrow>(
+  arrows: readonly T[],
+  segments: readonly Pick<Segment, "id" | "kind" | "dir" | "coords">[],
+  labels: readonly ArrowLabelBox[],
+  px: (n: number) => number,
+  halfLenPx = 6.5,
+  halfWidthPx = 6,
+): T[] {
+  if (labels.length === 0) return [...arrows];
+  const byId = new Map(segments.map((s) => [s.id, s]));
+  const padX = px(halfLenPx);
+  const padY = px(halfWidthPx);
+  const step = px(3);
+  return arrows.map((arrow) => {
+    if (!labels.some((b) => hitsBox(arrow.x, arrow.y, b, padX, padY))) return arrow;
+    const seg = byId.get(arrow.segId);
+    if (!seg) return arrow;
+    const pts = travelPoints(seg);
+    const total = lineLength(pts);
+    const margin = Math.min(END_MARGIN_M, total * 0.2);
+    for (let d = step; d < total; d += step) {
+      for (const cand of [arrow.along + d, arrow.along - d]) {
+        if (cand < margin || cand > total - margin) continue;
+        const p = pointAtDistance(pts, cand);
+        if (!p) continue;
+        const sx = p.x;
+        const sy = -p.y;
+        if (labels.some((b) => hitsBox(sx, sy, b, padX, padY))) continue;
+        return { ...arrow, x: sx, y: sy, angle: p.angle, along: cand };
+      }
+    }
+    return arrow;
+  });
 }

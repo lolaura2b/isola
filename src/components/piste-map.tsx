@@ -28,7 +28,9 @@ import {
   arrowPathData,
   badgeGlyphPathData,
   buildDirectionArrows,
+  nudgeArrowsOffLabels,
   DIRECTION_ARROW_STYLE,
+  type ArrowLabelBox,
 } from "@/lib/direction-arrows";
 import {
   applyButtonZoom,
@@ -919,6 +921,22 @@ export function PisteMap({
     return { peakLabels, liftLabels, pisteLabels, foodPois };
   }, [projected, view, size, zoom, selectedSet, selectedPoiId]);
 
+  // Name labels sit on the middle of their segment, on top of the arrows: slide any
+  // arrow hidden under a label along its own line so the triangle stays visible.
+  const placedDirectionArrows = useMemo(() => {
+    if (directionArrows.length === 0) return directionArrows;
+    const px = (n: number) => n / view.scale;
+    const boxes: ArrowLabelBox[] = [];
+    for (const lbl of visibleLabels.pisteLabels) {
+      boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(lbl.name.length * 5.5 + 18), h: px(16.5) });
+    }
+    for (const lbl of visibleLabels.liftLabels) {
+      const fullText = (LIFT_SPECS[lbl.id]?.shortCode ?? "RM") + " · " + lbl.name;
+      boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(fullText.length * 5.4 + 14), h: px(17.5) });
+    }
+    return nudgeArrowsOffLabels(directionArrows, projected.segs.map((p) => p.seg), boxes, px);
+  }, [directionArrows, visibleLabels, projected, view.scale]);
+
   const drawnFoodIds = useRef<Set<string> | null>(null);
   drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
 
@@ -1452,18 +1470,33 @@ export function PisteMap({
         )}
 
         {/* Direction arrows on pistes (downhill) and lifts (uphill) — Carte GPS only */}
-        {!isOfficial && directionArrows.length > 0 && (() => {
+        {!isOfficial && placedDirectionArrows.length > 0 && (() => {
           const style = DIRECTION_ARROW_STYLE;
           const glyphColor = (a: { color: string; closed: boolean }) =>
             style.color === "white" ? "#ffffff" : a.closed ? "#94a3b8" : a.color;
           const groups = [
-            { key: "open", items: directionArrows.filter((a) => !a.closed), opacity: 1 },
-            { key: "closed", items: directionArrows.filter((a) => a.closed), opacity: 0.5 },
+            { key: "open", items: placedDirectionArrows.filter((a) => !a.closed), opacity: 1 },
+            { key: "closed", items: placedDirectionArrows.filter((a) => a.closed), opacity: 0.5 },
           ];
           return (
             <g style={{ pointerEvents: "none" }} aria-hidden="true">
               {groups.map(({ key, items, opacity }) => {
                 if (items.length === 0) return null;
+                if (style.shape === "triangle") {
+                  // Plain filled triangle in the line colour, no outline; one path per colour.
+                  const byColor = new Map<string, typeof items>();
+                  for (const a of items) {
+                    const c = glyphColor(a);
+                    byColor.set(c, [...(byColor.get(c) ?? []), a]);
+                  }
+                  return (
+                    <g key={key} opacity={opacity}>
+                      {[...byColor.entries()].map(([c, list]) => (
+                        <path key={c} d={arrowPathData(list, style, px)} fill={c} stroke="none" />
+                      ))}
+                    </g>
+                  );
+                }
                 if (style.shape === "badge") {
                   return (
                     <g key={key} opacity={opacity}>

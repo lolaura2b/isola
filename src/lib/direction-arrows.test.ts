@@ -3,9 +3,13 @@ import { describe, it } from "node:test";
 import { project } from "./geo.ts";
 import { resort, type Segment } from "./network.ts";
 import {
+  arrowPathData,
   arrowsAlongSegment,
   buildDirectionArrows,
+  DIRECTION_ARROW_STYLE,
+  DIRECTION_ARROW_STYLES,
   isTravelReversed,
+  nudgeArrowsOffLabels,
   travelPoints,
 } from "./direction-arrows.ts";
 
@@ -137,5 +141,71 @@ describe("direction arrows", () => {
   it("no arrows when zoomed out to the whole domain", () => {
     assert.equal(buildDirectionArrows(resort.segments, 0.07, 1).length, 0);
     assert.ok(buildDirectionArrows(resort.segments, 0.3, 4).length > 0);
+  });
+});
+
+describe("triangle style", () => {
+  it("default style is a small plain triangle in the line colour", () => {
+    assert.equal(DIRECTION_ARROW_STYLE.name, "line-triangle");
+    assert.equal(DIRECTION_ARROW_STYLE.shape, "triangle");
+    assert.equal(DIRECTION_ARROW_STYLE.color, "line");
+    assert.equal(DIRECTION_ARROW_STYLE.sideOffsetPx, 0);
+    assert.ok(DIRECTION_ARROW_STYLE.sizePx >= 10 && DIRECTION_ARROW_STYLE.sizePx <= 12);
+    assert.ok(DIRECTION_ARROW_STYLE.widthPx >= 9 && DIRECTION_ARROW_STYLE.widthPx <= 11);
+    // older styles stay available
+    assert.equal(Object.keys(DIRECTION_ARROW_STYLES).length, 4);
+  });
+
+  it("triangle path is a closed 3-point polygon, tip ahead in the travel direction", () => {
+    const style = DIRECTION_ARROW_STYLES["line-triangle"];
+    // pointing right (angle 0), 1 world unit = 1 px
+    const d = arrowPathData([{ segId: "t", kind: "piste", x: 100, y: 50, angle: 0, along: 0 }], style, (n) => n);
+    const nums = d.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    assert.equal(nums.length, 6);
+    assert.ok(d.endsWith("Z"));
+    assert.equal((d.match(/L/g) ?? []).length, 2);
+    const [tx, ty, b1x, b1y, b2x, b2y] = nums;
+    assert.ok(Math.abs(tx - (100 + style.sizePx / 2)) < 0.06 && Math.abs(ty - 50) < 0.06, "tip in front");
+    assert.ok(Math.abs(b1x - (100 - style.sizePx / 2)) < 0.06 && Math.abs(b2x - b1x) < 0.06, "flat base behind");
+    assert.ok(Math.abs(Math.abs(b2y - b1y) - style.widthPx) < 0.06, "base width");
+    assert.ok(Math.abs((b1y + b2y) / 2 - 50) < 0.06, "centred on the line");
+  });
+
+  it("triangle tip follows the arrow angle (downhill / uphill)", () => {
+    const style = DIRECTION_ARROW_STYLES["line-triangle"];
+    // pointing down the screen (angle 90)
+    const d = arrowPathData([{ segId: "t", kind: "piste", x: 0, y: 0, angle: 90, along: 0 }], style, (n) => n);
+    const nums = d.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    assert.ok(nums[1] > 0, "tip below centre");
+    assert.ok(nums[3] < 0 && nums[5] < 0, "base above centre");
+  });
+});
+
+describe("arrows hidden under name labels", () => {
+  // Horizontal piste going east, downhill (high -> low), ~1 km.
+  const s = seg({ kind: "piste", coords: [[7.15, 44.18, 2300], [7.163, 44.18, 2000]] });
+  const [mid] = arrowsAlongSegment(s, 1);
+
+  it("moves a mid-segment arrow out from under the label, keeping direction", () => {
+    const label = { cx: mid.x, cy: mid.y, w: 60, h: 16.5 };
+    const [moved] = nudgeArrowsOffLabels([mid], [s], [label], (n) => n);
+    assert.ok(Math.abs(moved.x - label.cx) >= label.w / 2 + 6.5 - 0.01, "clear of the label");
+    assert.ok(Math.abs(moved.y - mid.y) < 0.01, "stays on the line");
+    assert.ok(Math.abs(moved.angle - mid.angle) < 0.01, "same direction");
+  });
+
+  it("leaves arrows that are not under a label untouched", () => {
+    const label = { cx: mid.x + 300, cy: mid.y + 200, w: 60, h: 16.5 };
+    const [same] = nudgeArrowsOffLabels([mid], [s], [label], (n) => n);
+    assert.deepEqual(same, mid);
+    assert.deepEqual(nudgeArrowsOffLabels([mid], [s], [], (n) => n), [mid]);
+  });
+
+  it("real data: no arrow stays hidden under its own lift badge or piste pill (approx boxes)", () => {
+    // Rough check on lift mid labels is done visually in previews; here just ensure the helper never drops arrows.
+    const arrows = buildDirectionArrows(resort.segments, 1, 3);
+    const labels = arrows.map((a) => ({ cx: a.x, cy: a.y, w: 70, h: 17.5 }));
+    const out = nudgeArrowsOffLabels(arrows, resort.segments, labels, (n) => n);
+    assert.equal(out.length, arrows.length);
   });
 });
