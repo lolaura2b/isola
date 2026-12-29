@@ -648,9 +648,7 @@ export function FriendActionSheet({
             {onSendPrivateMessage && (
               <RdvPicker
                 compact
-                onPropose={(spot, time) =>
-                  onSendPrivateMessage(friend, encodeRdv(spot, time), false)
-                }
+                onPropose={(spot) => onSendPrivateMessage(friend, encodeRdv(spot), false)}
                 onClose={() => setShowMeetups(false)}
               />
             )}

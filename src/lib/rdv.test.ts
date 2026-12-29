@@ -4,7 +4,6 @@ import { endpointsOfSegments } from "./domain-helpers.ts";
 import { meetupCandidates } from "./meetup.ts";
 import { arrivalOf, catalog } from "./network.ts";
 import {
-  RDV_NOW,
   activeRdvPins,
   decodeRdv,
   encodeRdv,
@@ -13,8 +12,6 @@ import {
   rdvReply,
   rdvSpotForMeetup,
   rdvSpots,
-  rdvTimeChoices,
-  resolveRdvTime,
   searchRdvSpots,
 } from "./rdv.ts";
 import type { SessionMessage } from "./sessions-types.ts";
@@ -42,20 +39,23 @@ const msg = (
 });
 
 describe("rendez-vous messages", () => {
-  it("round-trips every place, with and without a time", () => {
+  it("round-trips every place", () => {
     const labels = new Set<string>();
     for (const spot of rdvSpots()) {
       assert.ok(!labels.has(spot.label), spot.label);
       labels.add(spot.label);
-      const plain = decodeRdv(encodeRdv(spot));
-      assert.equal(plain?.spot.id, spot.id);
-      assert.equal(plain?.time, null);
-      for (const time of [RDV_NOW, "9h05", "12h30", "23h59"]) {
-        const body = encodeRdv(spot, time);
-        assert.ok(body.length <= 400);
-        const rdv = decodeRdv(body);
+      const body = encodeRdv(spot);
+      assert.ok(body.length <= 400);
+      assert.equal(decodeRdv(body)?.spot.id, spot.id);
+    }
+  });
+
+  it("still reads rendez-vous sent earlier with a time, and drops the time", () => {
+    for (const spot of rdvSpots()) {
+      for (const time of ["Maintenant", "9h05", "12h30", "23h59"]) {
+        const rdv = decodeRdv(`📍 RDV : ${spot.label} · ${time}`);
         assert.equal(rdv?.spot.id, spot.id);
-        assert.equal(rdv?.time, time);
+        assert.deepEqual(Object.keys(rdv ?? {}), ["spot"]);
       }
     }
   });
@@ -63,12 +63,11 @@ describe("rendez-vous messages", () => {
   it("stays a readable plain-text message for older clients", () => {
     const resto = spotNamed("Chalet Belvédère", "food");
     assert.equal(encodeRdv(resto), "📍 RDV : Chalet Belvédère");
-    assert.equal(encodeRdv(resto, "12h30"), "📍 RDV : Chalet Belvédère · 12h30");
     assert.equal(encodeRdv(spotNamed("Merlier", "lift")), "📍 RDV : Départ Merlier");
     assert.equal(encodeRdv(spotNamed("Merlier", "piste")), "📍 RDV : Haut de Merlier");
     assert.equal(rdvReply(resto), "👍 J'arrive : Chalet Belvédère");
     for (const spot of rdvSpots()) {
-      const body = encodeRdv(spot, "12h30");
+      const body = encodeRdv(spot);
       assert.ok(!/[{}|]/.test(body));
       assert.equal(body.trim(), body);
     }
@@ -86,10 +85,6 @@ describe("rendez-vous messages", () => {
     ]) {
       assert.equal(decodeRdv(body), null, body);
     }
-    assert.equal(
-      encodeRdv({ label: "Chalet Belvédère" }, "n'importe quoi"),
-      "📍 RDV : Chalet Belvédère",
-    );
   });
 
   it("uses the lift bottom station and the piste top", () => {
@@ -120,20 +115,6 @@ describe("rendez-vous messages", () => {
     assert.equal(searchRdvSpots("Hôtel Druos").length, 0);
   });
 
-  it("builds quick time choices", () => {
-    const now = new Date(2026, 11, 29, 11, 50);
-    const choices = rdvTimeChoices(now);
-    assert.deepEqual(
-      choices.map((c) => c.label),
-      ["Maintenant", "Dans 15 min", "Dans 30 min", "12h30"],
-    );
-    assert.deepEqual(
-      choices.map((c) => resolveRdvTime(c, now)),
-      ["Maintenant", "12h05", "12h20", "12h30"],
-    );
-    assert.equal(resolveRdvTime(null, now), null);
-  });
-
   it("knows when I already answered", () => {
     const resto = spotNamed("Chalet Belvédère", "food");
     const list = [msg("1", "b", encodeRdv(resto), 0), msg("2", "a", rdvReply(resto), 1)];
@@ -148,14 +129,22 @@ describe("rendez-vous messages", () => {
     const lift = spotNamed("Mercantour", "lift");
     const list = [
       msg("1", "b", encodeRdv(resto), t0),
-      msg("2", "c", encodeRdv(lift), t0 + 1000),
+      msg("2", "c", `📍 RDV : ${lift.label} · 15h00`, t0 + 1000),
       msg("3", "b", encodeRdv(resto), t0 + 2000, "a"),
       msg("4", "b", encodeRdv(lift), t0 + 3000, "c"),
     ];
     const pins = activeRdvPins(list, "a", t0 + 60_000);
     assert.deepEqual(pins.map((p) => p.id).sort(), ["rdv:2", "rdv:3"]);
+    assert.deepEqual(
+      pins.map((p) => p.label).sort(),
+      [`RDV : ${lift.label}`, `RDV : ${resto.label}`].sort(),
+    );
+    assert.equal(activeRdvPins(list, "a", t0 + 29 * 60_000).length, 2);
+    // 30 minutes after sending, even when an earlier message carried a planned time.
     assert.equal(activeRdvPins(list, "a", t0 + 31 * 60_000).length, 0);
-    const later = rdvActiveUntil(new Date(t0).toISOString(), "12h30");
-    assert.equal(later, new Date(2026, 11, 29, 12, 45).getTime());
+    assert.equal(
+      rdvActiveUntil(new Date(t0).toISOString()),
+      new Date(2026, 11, 29, 10, 30).getTime(),
+    );
   });
 });

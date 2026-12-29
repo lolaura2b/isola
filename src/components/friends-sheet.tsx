@@ -790,7 +790,7 @@ export function FriendsSheet({
                 {showRdv ? (
                   <div ref={rdvRef} className="mb-2.5 scroll-mt-2">
                     <RdvPicker
-                      onPropose={(spot, time) => onSendMessage(encodeRdv(spot, time))}
+                      onPropose={(spot) => onSendMessage(encodeRdv(spot))}
                       onClose={() => setShowRdv(false)}
                     />
                   </div>

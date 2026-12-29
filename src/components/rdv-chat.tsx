@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   Check,
-  Clock,
   Hand,
   MapPin,
   Mountain,
@@ -14,8 +13,6 @@ import {
 import { LiftIcon } from "@/components/route-icons";
 import type { Difficulty } from "@/lib/network";
 import {
-  rdvTimeChoices,
-  resolveRdvTime,
   searchRdvSpots,
   type Rdv,
   type RdvFilter,
@@ -82,34 +79,28 @@ export function RdvPicker({
   compact = false,
 }: {
   compact?: boolean;
-  onPropose: (spot: RdvSpot, time: string | null) => Promise<boolean>;
+  onPropose: (spot: RdvSpot) => Promise<boolean>;
   onClose?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RdvFilter>("all");
   const [picked, setPicked] = useState<RdvSpot | null>(null);
-  const [timeId, setTimeId] = useState<string | null>(null);
-  const [choices, setChoices] = useState(() => rdvTimeChoices());
   const [sending, setSending] = useState(false);
 
   const results = useMemo(() => searchRdvSpots(query, filter, 40), [query, filter]);
 
   const pick = (spot: RdvSpot) => {
     setPicked(spot);
-    setTimeId(null);
-    setChoices(rdvTimeChoices());
   };
 
   const send = async () => {
     if (!picked || sending) return;
     setSending(true);
     try {
-      const choice = choices.find((c) => c.id === timeId) ?? null;
-      const ok = await onPropose(picked, resolveRdvTime(choice));
+      const ok = await onPropose(picked);
       if (ok) {
         setPicked(null);
         setQuery("");
-        setTimeId(null);
         onClose?.();
       }
     } finally {
@@ -151,30 +142,6 @@ export function RdvPicker({
             >
               Changer
             </button>
-          </div>
-
-          <div>
-            <p className="mb-1.5 text-xs font-semibold text-[#64748b]">Quand ? (facultatif)</p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {choices.map((c) => {
-                const on = timeId === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => setTimeId(on ? null : c.id)}
-                    className={`min-h-11 rounded-xl border px-2 text-sm font-bold transition active:scale-[0.98] ${
-                      on
-                        ? "border-[#0b1f3a] bg-[#0b1f3a] text-white"
-                        : "border-[#d9e5f2] bg-white text-[#0b1f3a]"
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           <button
@@ -259,7 +226,7 @@ export function RdvCard({
   onComing: () => Promise<unknown>;
 }) {
   const [sending, setSending] = useState(false);
-  const { spot, time } = rdv;
+  const { spot } = rdv;
   return (
     <div className="w-full max-w-[320px] rounded-2xl border-2 border-[#ffd2bf] bg-white p-2.5 text-[#0b1f3a] shadow-sm">
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -267,12 +234,6 @@ export function RdvCard({
           <MapPin className="size-3.5" />
           Rendez-vous
         </span>
-        {time && (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#0b1f3a] px-2.5 py-1 text-xs font-bold text-white">
-            <Clock className="size-3.5 text-[#7dd3fc]" />
-            {time}
-          </span>
-        )}
       </div>
       <div className="flex items-center gap-2.5">
         <RdvIcon spot={spot} large />
