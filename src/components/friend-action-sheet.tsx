@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Beer,
   CableCar,
   Check,
+  ChevronUp,
   Clock,
   Coffee,
   Compass,
@@ -112,6 +113,8 @@ export function FriendActionSheet({
   gpsActive,
   skierLevel,
   privateMessages = [],
+  unreadCount = 0,
+  onChatOpenChange,
   onChangeLevel,
   onRouteToFriend,
   onProposeMeetup,
@@ -132,6 +135,10 @@ export function FriendActionSheet({
   gpsActive: boolean;
   skierLevel: SkierLevel;
   privateMessages?: SessionMessage[];
+  /** Unread private messages from this friend, flagged while the sheet is compact. */
+  unreadCount?: number;
+  /** Called when the private chat becomes visible (expanded) or hidden (compact). */
+  onChatOpenChange?: (open: boolean) => void;
   onChangeLevel: (level: SkierLevel) => void;
   onRouteToFriend: (friend: SessionMember) => void;
   onProposeMeetup: (friend: SessionMember, spot: MeetupRecommendation) => Promise<void>;
@@ -142,7 +149,8 @@ export function FriendActionSheet({
   ) => Promise<boolean>;
   onGoToRdv?: (spot: RdvSpot) => void;
   onRenameLocal?: (memberId: string, nickname: string | null) => void;
-  onLocateFriend: (friend: SessionMember) => void;
+  /** Centers the map on the friend, keeping `bottomPad` px free for the compact sheet. */
+  onLocateFriend: (friend: SessionMember, bottomPad: number) => void;
   /** Opens the piste / lift / resto the friend is currently on. */
   onInspectFeature?: (item: CatalogItem) => void;
   /** Live closed lifts/pistes (official bulletin), avoided by meetup suggestions. */
@@ -159,10 +167,57 @@ export function FriendActionSheet({
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState(effectiveName);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const dmEndRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const summaryRef = useRef<HTMLDivElement | null>(null);
+  const dmThreadRef = useRef<HTMLDivElement | null>(null);
   const meetupRef = useRef<HTMLDivElement | null>(null);
+  const [compactH, setCompactH] = useState<number | null>(null);
+  const [viewportH, setViewportH] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight : 780,
+  );
+
+  const collapse = useCallback(() => {
+    setExpanded(false);
+    setShowMeetups(false);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, []);
+
+  // The compact height hugs the header, stats and the two action buttons.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const summary = summaryRef.current;
+    if (!header || !summary) return;
+    const measure = () => setCompactH(Math.ceil(header.offsetHeight + summary.offsetHeight + 1));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(header);
+    ro.observe(summary);
+    return () => ro.disconnect();
+  }, []);
+
   useEffect(() => {
-    if (showMeetups) meetupRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const onResize = () => setViewportH(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    onChatOpenChange?.(expanded);
+  }, [expanded, onChatOpenChange]);
+  useEffect(() => () => onChatOpenChange?.(false), [onChatOpenChange]);
+  useEffect(() => {
+    if (!showMeetups) return;
+    // Wait for the sheet to finish expanding before scrolling to the picker.
+    const t = window.setTimeout(() => {
+      const body = bodyRef.current;
+      const target = meetupRef.current;
+      if (!body || !target) return;
+      const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+      body.scrollTo({ top, behavior: "smooth" });
+    }, 260);
+    return () => window.clearTimeout(t);
   }, [showMeetups]);
 
   useEffect(() => {
@@ -175,18 +230,57 @@ export function FriendActionSheet({
   }, []);
 
   useEffect(() => {
-    dmEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [privateMessages.length, friend.id]);
+    const thread = dmThreadRef.current;
+    if (expanded && thread) thread.scrollTop = thread.scrollHeight;
+  }, [privateMessages.length, friend.id, expanded]);
 
-  const { dragStyle, dragHandlers } = useSheetDrag({
+  const { dragY, dragging, dragHandlers, surfaceDragHandlers } = useSheetDrag({
     isExpanded: expanded,
     onExpand: () => setExpanded(true),
-    onCollapse: () => setExpanded(false),
+    onCollapse: collapse,
     onDismiss: onClose,
-    onTapHandle: () => setExpanded((v) => !v),
+    onTapHandle: () => (expanded ? collapse() : setExpanded(true)),
+    snapResize: true,
   });
 
   const hasPos = friend.lon != null && friend.lat != null;
+
+  const focusFriend = () => {
+    const sheet = sheetRef.current;
+    if (!sheet || compactH == null || !hasPos) return;
+    const bottom = sheet.getBoundingClientRect().bottom - (dragging && !expanded && dragY > 0 ? dragY : 0);
+    const top = bottom - compactH;
+    onLocateFriend(friend, Math.max(0, Math.round(window.innerHeight - top)));
+  };
+  const focusFriendRef = useRef(focusFriend);
+  focusFriendRef.current = focusFriend;
+  const focusedOnceRef = useRef(false);
+  useEffect(() => {
+    if (focusedOnceRef.current || compactH == null || !hasPos) return;
+    focusedOnceRef.current = true;
+    focusFriendRef.current();
+  }, [compactH, hasPos]);
+
+  // Keep the expanded sheet below the top edge, above the 66px bottom navigation.
+  const maxH = Math.round(Math.min(viewportH * 0.86, viewportH - 66 - 12));
+  const peekH = compactH == null ? null : Math.min(compactH, maxH);
+  const expandedH = maxH;
+  const peekClamped = compactH != null && compactH > maxH;
+  let sheetH = expanded ? expandedH : peekH;
+  let shiftY = 0;
+  if (dragging && peekH != null) {
+    if (expanded) sheetH = Math.min(expandedH, Math.max(peekH, expandedH - Math.max(0, dragY)));
+    else if (dragY < 0) sheetH = Math.min(expandedH, peekH - dragY);
+    else shiftY = Math.min(320, dragY);
+  }
+  const sheetStyle: React.CSSProperties = {
+    height: sheetH ?? undefined,
+    transform: shiftY ? `translateY(${shiftY}px)` : undefined,
+    transition: dragging
+      ? "none"
+      : "height 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+  };
+  const showUnread = !expanded && unreadCount > 0;
   const rel = formatRelativeTime(friend.lastFixAt, nowMs);
   const firstName = effectiveName.split(/\s+/)[0] || effectiveName;
   const glyph = skierBadgeGlyph(effectiveName, friend.avatar);
@@ -256,17 +350,35 @@ export function FriendActionSheet({
 
   return (
     <div
-      style={dragStyle}
-      className={`pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${
-        expanded ? "max-h-[86dvh]" : "max-h-[72dvh]"
-      }`}
+      ref={sheetRef}
+      data-friend-sheet={expanded ? "expanded" : "compact"}
+      style={sheetStyle}
+      className="pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md"
     >
       {/* Draggable Handle + Header */}
       <div
+        ref={headerRef}
         {...dragHandlers}
-        className="shrink-0 cursor-grab select-none px-4 pt-2.5 pb-2 active:cursor-grabbing"
+        className="shrink-0 cursor-grab select-none px-4 pb-2 active:cursor-grabbing"
       >
-        <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-[#cbd9e8]" />
+        <div className="flex h-8 items-center justify-center text-[#94a3b8]">
+          {showUnread ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#ff5a1f] px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
+              <MessageCircle className="size-3" />
+              {unreadCount === 1 ? "1 nouveau message" : `${unreadCount} nouveaux messages`}
+              <ChevronUp className="size-3" />
+            </span>
+          ) : (
+            <div className="h-1.5 w-14 rounded-full bg-[#b6c8dc]" />
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => (expanded ? collapse() : setExpanded(true))}
+          className="sr-only"
+        >
+          {expanded ? "Réduire" : "Ouvrir le chat"}
+        </button>
 
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -378,7 +490,10 @@ export function FriendActionSheet({
             {hasPos && (
               <button
                 type="button"
-                onClick={() => onLocateFriend(friend)}
+                onClick={() => {
+                  collapse();
+                  focusFriend();
+                }}
                 aria-label="Centrer sur cet ami"
                 className="flex size-8 items-center justify-center rounded-full bg-[#e0f2fe] text-[#0369a1]"
               >
@@ -397,11 +512,19 @@ export function FriendActionSheet({
         </div>
       </div>
 
-      {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3.5">
+      {/* Body: compact summary, then the private chat once expanded */}
+      <div
+        ref={bodyRef}
+        className={`flex min-h-0 flex-1 flex-col px-4 ${expanded || peekClamped ? "overflow-y-auto" : "overflow-hidden"}`}
+      >
+        <div
+          ref={summaryRef}
+          {...(expanded || peekClamped ? {} : surfaceDragHandlers)}
+          className={`shrink-0 pt-1 pb-3.5 ${expanded ? "" : "select-none"}`}
+        >
         {/* Live location & stats */}
         {hasPos && location && (
-          <div className="mt-1 rounded-2xl border border-[#d9e5f2] bg-gradient-to-br from-[#f4f8fc] to-[#eaf4fc] p-2.5">
+          <div className="rounded-2xl border border-[#d9e5f2] bg-gradient-to-br from-[#f4f8fc] to-[#eaf4fc] p-2.5">
             <div className="flex items-center justify-between gap-2">
               {inspectTarget && onInspectFeature ? (
                 <button
@@ -471,11 +594,8 @@ export function FriendActionSheet({
             <button
               type="button"
               onClick={() => {
-                setShowMeetups((v) => {
-                  const next = !v;
-                  if (next) setExpanded(true);
-                  return next;
-                });
+                if (!showMeetups) setExpanded(true);
+                setShowMeetups(!showMeetups);
               }}
               className={`flex items-center justify-center gap-1.5 rounded-2xl px-3 py-2.5 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
                 showMeetups
@@ -496,10 +616,8 @@ export function FriendActionSheet({
               <button
                 type="button"
                 onClick={() => {
-                  setShowMeetups((v) => {
-                    if (!v) setExpanded(true);
-                    return !v;
-                  });
+                  if (!showMeetups) setExpanded(true);
+                  setShowMeetups(!showMeetups);
                 }}
                 className={`mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-2xl px-3 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
                   showMeetups
@@ -520,9 +638,16 @@ export function FriendActionSheet({
           </p>
         )}
 
+        </div>
+
         {/* Private 1-to-1 Chat with this friend */}
-        {onSendPrivateMessage && (
-          <div className="mt-3 rounded-2xl border border-[#d9e5f2] bg-[#f8fbff] p-2.5">
+        {onSendPrivateMessage && compactH != null && (
+          <div
+            inert={!expanded}
+            className={`mb-3.5 flex flex-col rounded-2xl border border-[#d9e5f2] bg-[#f8fbff] p-2.5 ${
+              showMeetups ? "shrink-0" : "min-h-[270px] flex-1"
+            }`}
+          >
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0b1f3a]">
                 <MessageCircle className="size-3.5 text-[#0ea5e9]" />
@@ -536,8 +661,13 @@ export function FriendActionSheet({
 
             {/* Private message thread */}
             <div
-              className={`min-h-[76px] space-y-1.5 overflow-y-auto rounded-xl border border-[#e2ecf6] bg-white p-2.5 ${
-                privateMessages.some((m) => decodeRdv(m.body)) ? "max-h-[260px]" : "max-h-[170px]"
+              ref={dmThreadRef}
+              className={`space-y-1.5 overflow-y-auto rounded-xl border border-[#e2ecf6] bg-white p-2.5 ${
+                showMeetups
+                  ? privateMessages.some((m) => decodeRdv(m.body))
+                    ? "max-h-[260px] min-h-[76px]"
+                    : "max-h-[170px] min-h-[76px]"
+                  : "min-h-[90px] flex-1 basis-0"
               }`}
             >
               {privateMessages.length === 0 ? (
@@ -584,7 +714,6 @@ export function FriendActionSheet({
                   );
                 })
               )}
-              <div ref={dmEndRef} />
             </div>
 
             {/* Quick 1-tap chips */}
@@ -644,7 +773,7 @@ export function FriendActionSheet({
 
         {/* Midpoint Meetup Proposals */}
         {showMeetups && (hasPos || onSendPrivateMessage) && (
-          <div ref={meetupRef} className="mt-3 space-y-2.5 border-t border-[#e2ecf6] pt-3">
+          <div ref={meetupRef} className="shrink-0 space-y-2.5 border-t border-[#e2ecf6] pt-3 pb-3.5">
             {onSendPrivateMessage && (
               <RdvPicker
                 compact
