@@ -666,15 +666,9 @@ export function OutingPanel({
                         ? "Sortie en pause"
                         : "Sortie terminée"}
                   </span>
-                  {status === "paused" && inSession ? (
-                    <span className="text-sm font-medium text-amber-200">
-                      Tes amis te voient toujours
-                    </span>
-                  ) : (
-                    <span className="text-sm text-slate-300">
-                      depuis {formatClock(today.startedAt)}
-                    </span>
-                  )}
+                  <span className="text-sm text-slate-300">
+                    depuis {formatClock(today.startedAt)}
+                  </span>
                 </div>
                 <div className="mt-2 flex items-end justify-between gap-2">
                   <div className="min-w-0">

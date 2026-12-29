@@ -464,11 +464,9 @@ export function FriendsSheet({
                           {meDisplayName}{" "}
                           <span className="font-normal text-slate-500">(mon profil)</span>
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          {profileSavedToast
-                            ? "Profil mis à jour pour le groupe !"
-                            : "Modifie ton prénom ou ton avatar en direct"}
-                        </p>
+                        {profileSavedToast && (
+                          <p className="text-[11px] text-slate-500">Profil mis à jour !</p>
+                        )}
                       </div>
                     </div>
                     <button
@@ -531,7 +529,7 @@ export function FriendsSheet({
             {!gpsActive && (
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5">
                 <p className="text-xs font-medium text-amber-900">
-                  Ton GPS est coupé — tes amis voient ta dernière position connue.
+                  GPS coupé
                 </p>
                 <button
                   type="button"
