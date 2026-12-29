@@ -574,11 +574,14 @@ export function FriendsSheet({
 
             {tab === "skiers" ? (
               <div className="space-y-3.5">
-                <SosControl
-                  mine={mySos}
-                  onSend={onSendSos}
-                  onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
-                />
+                {/* SOS envoyé : reste en haut pour être bien visible */}
+                {mySos && (
+                  <SosControl
+                    mine={mySos}
+                    onSend={onSendSos}
+                    onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
+                  />
+                )}
 
                 {/* Map pins */}
                 {pins.length > 0 && (
@@ -747,6 +750,15 @@ export function FriendsSheet({
                     })}
                   </div>
                 </div>
+
+                {/* Petit SOS discret, juste au-dessus de « Quitter la session » */}
+                {!mySos && (
+                  <SosControl
+                    mine={mySos}
+                    onSend={onSendSos}
+                    onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
+                  />
+                )}
 
                 {/* Leave Session */}
                 <button

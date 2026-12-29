@@ -114,15 +114,11 @@ export function SosControl({
         setFailed(null);
         setConfirming(true);
       }}
-      className="flex min-h-16 w-full items-center justify-center gap-3 rounded-2xl bg-red-600 px-4 text-white shadow-[0_6px_16px_rgba(220,38,38,0.35)] active:scale-[0.98] active:bg-red-700"
+      aria-label="SOS : alerter tout le groupe"
+      className="mx-auto flex h-10 items-center justify-center gap-1.5 rounded-full border border-red-200 bg-white px-5 text-sm font-bold text-red-600 active:scale-[0.98] active:bg-red-50"
     >
-      <Siren className="size-7" />
-      <span className="font-display text-3xl font-black tracking-wide">SOS</span>
-      <span className="text-left text-xs leading-tight font-semibold text-red-50">
-        Alerter tout
-        <br />
-        le groupe
-      </span>
+      <Siren className="size-4" />
+      SOS
     </button>
   );
 }
