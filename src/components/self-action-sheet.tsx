@@ -46,6 +46,8 @@ export type SelfOutingStats = {
   endedAt: number | null;
   distanceM: number;
   maxMps: number;
+  paused?: boolean;
+  elapsedMs?: number;
 };
 
 function pisteDotClass(d: Difficulty | null): string {
@@ -208,7 +210,7 @@ export function SelfActionSheet({
     fix?.ele != null && Number.isFinite(fix.ele) ? undefined : location?.eleSource === "domain" ? "carte" : undefined;
 
   const durationLabel = outing.startedAt
-    ? formatDuration(((outing.endedAt ?? nowMs) - outing.startedAt) / 1000)
+    ? formatDuration((outing.elapsedMs ?? (outing.endedAt ?? nowMs) - outing.startedAt) / 1000)
     : "—";
 
   const handleSave = async (e: React.FormEvent) => {
@@ -362,7 +364,7 @@ export function SelfActionSheet({
             <StatTile
               label="Durée"
               value={durationLabel}
-              hint={outing.startedAt ? (outing.active ? "en cours" : "terminée") : "sortie non démarrée"}
+              hint={outing.startedAt ? (outing.active ? "en cours" : outing.paused ? "en pause" : "terminée") : "sortie non démarrée"}
             />
             <StatTile label="Mis à jour" value={fix ? freshnessFromTs(fix.ts, nowMs) : "—"} />
           </div>
