@@ -1,8 +1,19 @@
+export interface NativeFix {
+  lon: number;
+  lat: number;
+  accuracy?: number | null;
+  speed?: number | null;
+  heading?: number | null;
+  altitude?: number | null;
+  timestamp?: number;
+}
+
 export interface IsolaNativeApi {
   getPlatform?: () => string;
   setSession?: (json: string) => void;
   setTrackingEnabled?: (enabled: boolean) => void;
   isTrackingEnabled?: () => boolean;
+  isForeground?: () => boolean;
   requestBackgroundLocation?: () => void;
   share?: (title: string, text: string, url: string) => void;
 }
@@ -11,6 +22,8 @@ declare global {
   interface Window {
     IsolaNative?: IsolaNativeApi;
     __isolaNativeTrackingState?: (active: boolean) => void;
+    __isolaNativeLocation?: (fix: NativeFix) => void;
+    __isolaNativeForeground?: (active: boolean) => void;
   }
 }
 

@@ -108,12 +108,15 @@ class MainActivity : AppCompatActivity() {
         }
         webView.onResume()
         IsolaLocationService.lastLocation?.let { pushLocationToWebView(it) }
+        pushForegroundToWebView(true)
     }
 
     override fun onPause() {
         IsolaLocationService.isAppInForeground = false
         IsolaLocationService.locationCallback = null
         IsolaLocationService.stateCallback = null
+        pushForegroundToWebView(false)
+        IsolaLocationService.onAppBackgrounded()
         webView.onPause()
         super.onPause()
     }
@@ -147,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString IsolaPisteAndroid/1.1"
+            userAgentString = "$userAgentString IsolaPisteAndroid/1.3"
         }
 
         webView.addJavascriptInterface(IsolaNativeBridge(), "IsolaNative")
@@ -177,6 +180,11 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     false
                 }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                injectNativeBridgeScript()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -311,6 +319,11 @@ class MainActivity : AppCompatActivity() {
         }
         val js = "window.__isolaPushNativeFix && window.__isolaPushNativeFix($json);"
         webView.evaluateJavascript(js, null)
+    }
+
+    private fun pushForegroundToWebView(active: Boolean) {
+        if (!pageLoadedOnce) return
+        webView.evaluateJavascript("window.__isolaNativeForeground && window.__isolaNativeForeground($active);", null)
     }
 
     private fun pushTrackingStateToWebView(active: Boolean) {
@@ -470,6 +483,9 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun isTrackingEnabled(): Boolean = IsolaLocationService.isRunning
+
+        @JavascriptInterface
+        fun isForeground(): Boolean = IsolaLocationService.isAppInForeground
 
         @JavascriptInterface
         fun requestBackgroundLocation() {
