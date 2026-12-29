@@ -2,15 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Compass,
-  Download,
   Map as MapIcon,
   Mountain,
   Navigation,
-  Play,
   Radio,
   Route,
   Search,
-  Square,
   Sun,
   Users,
   Utensils,
@@ -44,7 +41,7 @@ import {
   searchCatalogItems,
   type DomainFilter,
 } from "@/lib/domain-helpers";
-import { isValidOutingSample, sanitizeGpsSpeed } from "@/lib/friend-status";
+import { sanitizeGpsSpeed } from "@/lib/friend-status";
 import { formatDuration, formatKm, formatKmh, haversine } from "@/lib/geo";
 import { liftSpecFor } from "@/lib/lift-specs";
 import type { MeetupRecommendation } from "@/lib/meetup";
@@ -59,7 +56,6 @@ import {
   resort,
   segmentById,
   type CatalogItem,
-  type Difficulty,
   type Match,
   type RoutePlan,
   type RouteStep,
@@ -103,6 +99,9 @@ import {
 } from "@/lib/resort-status-client";
 import { StatusBadge } from "@/components/status-badge";
 import { DomainOverview } from "@/components/domain-overview";
+import { OutingPanel } from "@/components/outing-panel";
+import { totalMsOf } from "@/lib/outings";
+import { useOutings } from "@/lib/use-outings";
 import { filterDomainItems, groupDomainBySector } from "@/lib/domain-status";
 import type { PisteColor } from "@/lib/lumiplan-status";
 
@@ -119,145 +118,12 @@ type Sheet =
 
 type LiveFix = MapFix & { ts: number; speed: number; ele: number | null; segId?: string };
 
-type Visit = {
-  segId: string;
-  kind: "piste" | "lift";
-  name: string;
-  difficulty: Difficulty | null;
-  startedAt: number;
-  endedAt: number;
-  distanceM: number;
-};
-
-type OutingState = {
-  active: boolean;
-  startedAt: number | null;
-  endedAt: number | null;
-  distanceM: number;
-  pisteMs: number;
-  liftMs: number;
-  maxMps: number;
-  glideSum: number;
-  glideN: number;
-  visits: Visit[];
-  open: Visit | null;
-};
-
-const OUTING_STORAGE_KEY = "isola-piste-outing-v1";
-
-
-const EMPTY_OUTING: OutingState = {
-  active: false,
-  startedAt: null,
-  endedAt: null,
-  distanceM: 0,
-  pisteMs: 0,
-  liftMs: 0,
-  maxMps: 0,
-  glideSum: 0,
-  glideN: 0,
-  visits: [],
-  open: null,
-};
-
-function loadOuting(): OutingState {
-  try {
-    const raw = localStorage.getItem(OUTING_STORAGE_KEY);
-    if (!raw) return EMPTY_OUTING;
-    return { ...EMPTY_OUTING, ...(JSON.parse(raw) as Partial<OutingState>) };
-  } catch {
-    return EMPTY_OUTING;
-  }
-}
-
 function loadInitialSelfProfile(): SelfProfile {
   try {
     return loadSelfProfile();
   } catch {
     return { name: "", avatar: null };
   }
-}
-
-function recordOutingSample(
-  current: OutingState,
-  ev: {
-    dtMs: number;
-    distM: number;
-    speedMps: number;
-    accuracy?: number | null;
-    match: Match | null;
-    now: number;
-  },
-): OutingState {
-  if (!current.active) return current;
-  if (!isValidOutingSample(ev)) return current;
-  const kind = ev.match?.kind;
-  const isPiste = kind === "piste";
-  const isLift = kind === "lift";
-  const next: OutingState = {
-    ...current,
-    distanceM: current.distanceM + (ev.distM > 1.5 && ev.distM < 180 ? ev.distM : 0),
-    pisteMs: current.pisteMs + (isPiste ? ev.dtMs : 0),
-    liftMs: current.liftMs + (isLift ? ev.dtMs : 0),
-    maxMps: isPiste ? Math.max(current.maxMps, ev.speedMps) : current.maxMps,
-    glideSum: isPiste && ev.speedMps > 1 ? current.glideSum + ev.speedMps : current.glideSum,
-    glideN: isPiste && ev.speedMps > 1 ? current.glideN + 1 : current.glideN,
-    visits: [...current.visits],
-    open: current.open ? { ...current.open } : null,
-  };
-
-  if (ev.match && (ev.match.kind === "piste" || ev.match.kind === "lift")) {
-    if (next.open && next.open.name === ev.match.name && next.open.kind === ev.match.kind) {
-      next.open.endedAt = ev.now;
-      next.open.distanceM += ev.distM > 1.5 && ev.distM < 180 ? ev.distM : 0;
-    } else {
-      if (next.open) next.visits.push(next.open);
-      next.open = {
-        segId: ev.match.segId,
-        kind: ev.match.kind,
-        name: ev.match.name,
-        difficulty: ev.match.difficulty,
-        startedAt: ev.now,
-        endedAt: ev.now,
-        distanceM: 0,
-      };
-    }
-  }
-  return next;
-}
-
-function finishOuting(current: OutingState): OutingState {
-  const endedAt = Date.now();
-  const visits = current.open ? [...current.visits, { ...current.open, endedAt }] : current.visits;
-  return { ...current, active: false, endedAt, visits, open: null };
-}
-
-function downloadOutingRecap(current: OutingState) {
-  const start = current.startedAt ?? Date.now();
-  const end = current.endedAt ?? Date.now();
-  const avg = current.glideN > 0 ? current.glideSum / current.glideN : 0;
-  const visits = current.open ? [...current.visits, current.open] : current.visits;
-  const lines = [
-    "Isola Piste — Récapitulatif de sortie",
-    `Date : ${new Date(start).toLocaleDateString("fr-FR")}`,
-    `Durée : ${formatDuration((end - start) / 1000)}`,
-    `Distance : ${formatKm(current.distanceM)}`,
-    `Vitesse max : ${formatKmh(current.maxMps)} km/h`,
-    `Vitesse moyenne glisse : ${formatKmh(avg)} km/h`,
-    "",
-    "Parcours :",
-    ...visits.map((v) => {
-      const label = v.kind === "lift" ? "Remontée" : `Piste ${diffLabel(v.difficulty).toLowerCase()}`;
-      return `- ${label} · ${v.name} (${formatKm(v.distanceM)})`;
-    }),
-  ];
-  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `isola-piste-${new Date(start).toISOString().slice(0, 10)}.txt`;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 export function SkiApp() {
@@ -291,12 +157,13 @@ export function SkiApp() {
   const wakeLockSupported =
     typeof navigator !== "undefined" && "wakeLock" in navigator;
 
-  // Outing recorder
-  const [outing, setOuting] = useState<OutingState>(() =>
-    typeof window !== "undefined" ? loadOuting() : EMPTY_OUTING,
-  );
-  const outingRef = useRef(outing);
-  outingRef.current = outing;
+  // Outing recorder (one record per day)
+  const outings = useOutings();
+  const outingFixRef = useRef(outings.onFix);
+  outingFixRef.current = outings.onFix;
+  const todayOuting = outings.today;
+  const outingActive = todayOuting?.status === "running";
+  const [outingExpanded, setOutingExpanded] = useState(false);
 
   // Route calculator (A -> B)
   const [routeOpen, setRouteOpen] = useState(false);
@@ -368,15 +235,6 @@ export function SkiApp() {
 
   const notifyFixRef = useRef(session.notifyFix);
   notifyFixRef.current = session.notifyFix;
-
-  // Persist outing state
-  useEffect(() => {
-    try {
-      localStorage.setItem(OUTING_STORAGE_KEY, JSON.stringify(outing));
-    } catch {
-      // ignore storage errors
-    }
-  }, [outing]);
 
   // Check ?join=CODE on mount
   useEffect(() => {
@@ -516,18 +374,15 @@ export function SkiApp() {
       setMatch(matched);
       setGpsStatus("live");
 
-      if (outingRef.current.active && prev) {
-        setOuting((cur) =>
-          recordOutingSample(cur, {
-            dtMs,
-            distM,
-            speedMps: speed,
-            accuracy: pos.coords.accuracy,
-            match: matched,
-            now,
-          }),
-        );
-      }
+      outingFixRef.current({
+        now,
+        lon,
+        lat,
+        speedMps: speed,
+        accuracy: pos.coords.accuracy,
+        ele,
+        match: matched,
+      });
     };
 
     if (native) {
@@ -1400,7 +1255,19 @@ export function SkiApp() {
             profile={selfProfile}
             fix={gpsEnabled ? meFix : null}
             gpsStatus={gpsStatus}
-            outing={outing}
+            outing={
+              todayOuting
+                ? {
+                    active: outingActive,
+                    paused: todayOuting.status === "paused",
+                    startedAt: todayOuting.startedAt,
+                    endedAt: todayOuting.endedAt,
+                    distanceM: todayOuting.distanceM,
+                    maxMps: todayOuting.maxMps,
+                    elapsedMs: totalMsOf(todayOuting, Math.max(outings.now, todayOuting.lastSeenAt)),
+                  }
+                : { active: false, startedAt: null, endedAt: null, distanceM: 0, maxMps: 0 }
+            }
             resortStatus={resortStatus}
             inSession={Boolean(session.creds)}
             onSaveProfile={handleSaveSelfProfile}
@@ -1701,7 +1568,7 @@ export function SkiApp() {
         {sheet?.kind === "outing" && (
           <div
             style={outingSheetDrag.dragStyle}
-            className="pointer-events-auto mx-auto flex max-h-[72dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh-150px)]" : "max-h-[calc(100dvh-190px)]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
           >
             <div
               {...outingSheetDrag.dragHandlers}
@@ -1712,7 +1579,7 @@ export function SkiApp() {
               <div>
                 <h2 className="font-display text-xl font-bold text-slate-950">Ma sortie ski</h2>
                 <p className="text-xs text-slate-500">
-                  Suivi local, batterie & calcul d&apos;itinéraire
+                  Tes stats du jour et tes journées passées
                 </p>
               </div>
               <button
@@ -1728,6 +1595,22 @@ export function SkiApp() {
             </div>
 
             <div className="mt-1.5 space-y-3 overflow-y-auto px-4 pb-5">
+              <OutingPanel
+                journal={outings.journal}
+                today={todayOuting}
+                now={outings.now}
+                gpsEnabled={gpsEnabled}
+                inSession={Boolean(session.creds)}
+                onStart={() => {
+                  if (!gpsEnabled) setGpsEnabled(true);
+                  outings.start();
+                }}
+                onPause={outings.pause}
+                onFinish={outings.finish}
+                onDelete={outings.remove}
+                onEnableGps={() => setGpsEnabled(true)}
+                onExpand={setOutingExpanded}
+              >
               {/* Mon profil entry (works even when GPS is off) */}
               <button
                 type="button"
@@ -1761,68 +1644,6 @@ export function SkiApp() {
                   Ouvrir
                 </span>
               </button>
-
-              {/* Recorder Stats */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-2xl bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Distance</div>
-                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
-                    {formatKm(outing.distanceM)}
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Durée</div>
-                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
-                    {outing.startedAt
-                      ? formatDuration(((outing.endedAt ?? Date.now()) - outing.startedAt) / 1000)
-                      : "0 min"}
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Vitesse max</div>
-                  <div className="mt-0.5 font-display text-xl font-bold text-slate-950">
-                    {formatKmh(outing.maxMps)} <span className="text-xs font-medium">km/h</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Start / Stop / Export Buttons */}
-              <div className="flex gap-2">
-                {!outing.active ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!gpsEnabled) setGpsEnabled(true);
-                      setOuting({ ...EMPTY_OUTING, active: true, startedAt: Date.now() });
-                    }}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0b1f3a] py-3 text-sm font-semibold text-white active:scale-[0.98]"
-                  >
-                    <Play className="size-4 fill-current" />
-                    Démarrer l&apos;enregistrement
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setOuting((cur) => finishOuting(cur))}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-red-600 py-3 text-sm font-semibold text-white active:scale-[0.98]"
-                  >
-                    <Square className="size-4 fill-current" />
-                    Terminer la sortie
-                  </button>
-                )}
-
-                {outing.startedAt && (
-                  <button
-                    type="button"
-                    onClick={() => downloadOutingRecap(outing)}
-                    aria-label="Télécharger le récap"
-                    className="flex items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700"
-                  >
-                    <Download className="size-4" />
-                    Récap
-                  </button>
-                )}
-              </div>
 
               {/* Screen Wake Lock Toggle (web only) or Native Android confirmation pill */}
               {isNativeAndroid ? (
@@ -1891,6 +1712,7 @@ export function SkiApp() {
                   </div>
                 </div>
               </button>
+              </OutingPanel>
             </div>
           </div>
         )}
@@ -1931,10 +1753,10 @@ export function SkiApp() {
           <NavTab
             active={sheet?.kind === "outing"}
             icon={
-              <Activity className={`size-5 ${outing.active ? "text-red-600" : ""}`} />
+              <Activity className={`size-5 ${outingActive ? "text-red-600" : ""}`} />
             }
             label="Sortie"
-            dot={outing.active}
+            dot={outingActive}
             onClick={() =>
               setSheet((cur) => (cur?.kind === "outing" ? null : { kind: "outing" }))
             }
