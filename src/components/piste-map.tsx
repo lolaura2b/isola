@@ -34,6 +34,14 @@ import {
   type ArrowLabelBox,
 } from "@/lib/direction-arrows";
 import {
+  arrowTouchesLabel,
+  layoutLineLabels,
+  type LabelBox,
+  type LabelGroup,
+  type LineLabelPath,
+  type XY,
+} from "@/lib/piste-line-labels";
+import {
   applyButtonZoom,
   applyPan,
   applyPinch,
@@ -221,6 +229,37 @@ function collectTiles(view: View, size: { w: number; h: number }, base: BaseMap)
     return tiles;
   }
   return [];
+}
+
+/** Lighter tints of the piste colours, readable on the dark satellite imagery. */
+const SAT_LABEL_COLORS: Record<string, string> = {
+  "#16a34a": "#4ade80",
+  "#1d6fbf": "#7cc0ff",
+  "#dc2626": "#ff8a80",
+  "#0f172a": "#f1f5f9",
+  "#d97706": "#fbbf24",
+  "#7c3aed": "#c4b5fd",
+};
+
+const labelWidthCache = new Map<string, number>();
+let labelMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+/** Width of a piste name in CSS px, measured with the map font when possible. */
+function measurePisteLabel(name: string, fontPx: number, weight: number): number {
+  const key = `${weight}|${fontPx}|${name}`;
+  const hit = labelWidthCache.get(key);
+  if (hit !== undefined) return hit;
+  if (labelMeasureCtx === undefined) {
+    labelMeasureCtx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  }
+  let w = name.length * fontPx * 0.6;
+  if (labelMeasureCtx) {
+    labelMeasureCtx.font = `${weight} ${fontPx}px Outfit, ui-sans-serif, system-ui, sans-serif`;
+    w = labelMeasureCtx.measureText(name).width;
+  }
+  w += name.length * 0.3 + 4;
+  if (labelMeasureCtx && document.fonts?.status === "loaded") labelWidthCache.set(key, w);
+  return w;
 }
 
 function pisteStrokeColor(d: Difficulty | null): string {
@@ -874,31 +913,127 @@ export function PisteMap({
       }
     }
 
-    // Reserve space for piste pills
-    const pisteLabels: { id: string; name: string; color: string; x: number; y: number; selected: boolean }[] = [];
-    const seenPisteNames = new Set<string>();
-    const sortedPistes = [...projected.pistes].sort((a, b) => {
-      const aSel = selectedSet.has(a.seg.id) ? 1 : 0;
-      const bSel = selectedSet.has(b.seg.id) ? 1 : 0;
-      if (aSel !== bSel) return bSel - aSel;
-      return b.seg.lengthM - a.seg.lengthM;
-    });
-    for (const item of sortedPistes) {
-      const selected = selectedSet.has(item.seg.id);
-      if (!item.seg.name || item.seg.name === "Liaison") continue;
-      if (!selected && zoom < 1.05) continue;
-      if (!selected && seenPisteNames.has(item.seg.name)) continue;
-      const sp = toScreen(item.mid.x, item.mid.y);
-      const approxW = item.seg.name.length * 5.6 + 24;
-      if (selected || tryPlace(sp.x, sp.y, approxW, 20)) {
-        seenPisteNames.add(item.seg.name);
+    // Piste names written along the trace (curved text following the piste).
+    const pisteLabels: {
+      id: string;
+      name: string;
+      color: string;
+      selected: boolean;
+      closed: boolean;
+      line: LineLabelPath;
+      fontPx: number;
+      screen: XY[];
+      radius: number;
+    }[] = [];
+    const foodItems = projected.poiPts.filter(
+      (item) =>
+        item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food" || item.poi.kind === "bar",
+    );
+    if (!isOfficial && view.scale > 0) {
+      const fontPx = zoom < 1.6 ? 12 : zoom < 3 ? 13 : 14;
+      const svgToScreen = (x: number, y: number) => toScreen(x, -y);
+      const boxes: LabelBox[] = [];
+      for (const pk of peakLabels) {
+        const sp = toScreen(pk.x, pk.y);
+        boxes.push({ x: sp.x, y: sp.y - 9, w: (pk.name.length + 8) * 5.6 + 6, h: 26 });
+      }
+      for (const lbl of liftLabels) {
+        const sp = toScreen(lbl.x, lbl.y);
+        boxes.push({ x: sp.x, y: sp.y, w: `${lbl.shortCode} · ${lbl.name}`.length * 5.4 + 16, h: 20 });
+      }
+      for (const item of foodItems) {
+        const sp = toScreen(item.x, item.y);
+        if (sp.x < -20 || sp.x > size.w + 20 || sp.y < -20 || sp.y > size.h + 20) continue;
+        boxes.push({ x: sp.x, y: sp.y, w: 12, h: 12 });
+        if (item.poi.id === selectedPoiId) boxes.push({ x: sp.x, y: sp.y - 16, w: item.poi.name.length * 5.3 + 16, h: 18 });
+      }
+      if (selectedEndpoints) {
+        for (const ep of [selectedEndpoints.top, selectedEndpoints.bottom]) {
+          const sp = toScreen(ep.x, ep.y);
+          boxes.push({ x: sp.x, y: sp.y, w: 14, h: 14 });
+        }
+      }
+
+      const groups = new Map<string, LabelGroup<(typeof projected.pistes)[number]>>();
+      for (const item of projected.pistes) {
+        const name = item.seg.name;
+        if (!name || name === "Liaison") continue;
+        const selected = selectedSet.has(item.seg.id);
+        if (!selected && zoom < 1.05) continue;
+        let g = groups.get(name);
+        if (!g) {
+          const px = selected ? fontPx + 1 : fontPx;
+          g = {
+            name,
+            selected,
+            lengthM: 0,
+            textPx: measurePisteLabel(name, px, selected ? 800 : 700),
+            fontPx: px,
+            parts: [],
+          };
+          groups.set(name, g);
+        }
+        g.lengthM += item.seg.lengthM;
+        g.parts.push({ item, pts: item.pts });
+      }
+
+      // Prefer stretches where the piste runs on its own, away from other lines.
+      const CELL = 10;
+      const lineCells = new Map<number, Set<string>>();
+      const cellKey = (cx: number, cy: number) => cx * 4096 + cy;
+      for (const item of [...projected.pistes, ...projected.lifts]) {
+        const owner = item.seg.kind === "piste" ? item.seg.name : `lift:${item.seg.id}`;
+        for (let i = 1; i < item.pts.length; i++) {
+          const a = toScreen(item.pts[i - 1].x, item.pts[i - 1].y);
+          const b = toScreen(item.pts[i].x, item.pts[i].y);
+          if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > size.w || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > size.h)
+            continue;
+          const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (CELL / 2)));
+          for (let k = 0; k <= n; k++) {
+            const key = cellKey(Math.floor((a.x + ((b.x - a.x) * k) / n) / CELL), Math.floor((a.y + ((b.y - a.y) * k) / n) / CELL));
+            let set = lineCells.get(key);
+            if (!set) lineCells.set(key, (set = new Set()));
+            set.add(owner);
+          }
+        }
+      }
+      const penalty = (pts: XY[], name: string) => {
+        let hits = 0;
+        for (const p of pts) {
+          const set = lineCells.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.y / CELL)));
+          if (set && (set.size > 1 || !set.has(name))) hits++;
+        }
+        return (hits / pts.length) * 1.2;
+      };
+
+      const hasSelection = selectedSet.size > 0;
+      const placed = layoutLineLabels([...groups.values()], {
+        scale: view.scale,
+        toScreen: svgToScreen,
+        bounds: {
+          left: 8,
+          top: 122,
+          right: size.w - 8,
+          bottom: size.h - (hasSelection ? Math.min(260, size.h * 0.3) : 90),
+        },
+        boxes,
+        arrows: directionArrows.map((a) => svgToScreen(a.x, a.y)),
+        penalty,
+      });
+      for (const p of placed) {
+        const item = p.item;
+        const selected = p.group.selected;
+        for (const sp of p.screen) occupied.push({ x: sp.x, y: sp.y, w: p.radius * 2, h: p.radius * 2 });
         pisteLabels.push({
           id: item.seg.id,
           name: item.seg.name,
           color: pisteStrokeColor(item.seg.difficulty),
-          x: item.mid.x,
-          y: item.mid.y,
           selected,
+          closed: !!closedSegIds?.has(item.seg.id) && !selected,
+          line: p.line,
+          fontPx: p.group.fontPx,
+          screen: p.screen,
+          radius: p.radius,
         });
       }
     }
@@ -909,10 +1044,6 @@ export function PisteMap({
     // screen merge into one pin (the selected one wins, otherwise the first in data order)
     // so the map stays readable. Hidden places stay searchable and selectable from the list.
     const foodPois: { id: string; name: string; kind: string; x: number; y: number; showLabel: boolean; selected: boolean }[] = [];
-    const foodItems = projected.poiPts.filter(
-      (item) =>
-        item.poi.kind === "restaurant" || item.poi.kind === "cafe" || item.poi.kind === "food" || item.poi.kind === "bar",
-    );
     const orderedFood = [...foodItems].sort(
       (a, b) => (b.poi.id === selectedPoiId ? 1 : 0) - (a.poi.id === selectedPoiId ? 1 : 0),
     );
@@ -945,7 +1076,7 @@ export function PisteMap({
     }
 
     return { peakLabels, liftLabels, pisteLabels, foodPois };
-  }, [projected, view, size, zoom, selectedSet, selectedPoiId]);
+  }, [projected, view, size, zoom, selectedSet, selectedPoiId, closedSegIds, directionArrows, isOfficial, selectedEndpoints]);
 
   // Name labels sit on the middle of their segment, on top of the arrows: slide any
   // arrow hidden under a label along its own line so the triangle stays visible.
@@ -953,15 +1084,50 @@ export function PisteMap({
     if (directionArrows.length === 0) return directionArrows;
     const px = (n: number) => n / view.scale;
     const boxes: ArrowLabelBox[] = [];
-    for (const lbl of visibleLabels.pisteLabels) {
-      boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(lbl.name.length * 5.5 + 18), h: px(16.5) });
-    }
     for (const lbl of visibleLabels.liftLabels) {
       const fullText = (LIFT_SPECS[lbl.id]?.shortCode ?? "RM") + " · " + lbl.name;
       boxes.push({ cx: lbl.x, cy: -lbl.y, w: px(fullText.length * 5.4 + 14), h: px(17.5) });
     }
-    return nudgeArrowsOffLabels(directionArrows, projected.segs.map((p) => p.seg), boxes, px);
-  }, [directionArrows, visibleLabels, projected, view.scale]);
+    for (const lbl of visibleLabels.pisteLabels) {
+      const side = px(lbl.radius * 2 + 3);
+      for (const p of lbl.line.samples) boxes.push({ cx: p.x, cy: p.y, w: side, h: side });
+    }
+    const nudged = nudgeArrowsOffLabels(directionArrows, projected.segs.map((p) => p.seg), boxes, px);
+    // A triangle that still sits on a piste name is left out.
+    return nudged.filter((a) => {
+      const sp = { x: size.w / 2 + (a.x - view.cx) * view.scale, y: size.h / 2 + (a.y + view.cy) * view.scale };
+      return !visibleLabels.pisteLabels.some((lbl) => arrowTouchesLabel(sp, lbl));
+    });
+  }, [directionArrows, visibleLabels, projected, view, size]);
+
+  const renderPisteLabel = (lbl: (typeof visibleLabels.pisteLabels)[number]) => {
+    const fill = lbl.selected
+      ? "#0b1f3a"
+      : lbl.closed
+        ? "#64748b"
+        : base === "sat"
+          ? (SAT_LABEL_COLORS[lbl.color] ?? lbl.color)
+          : lbl.color;
+    return (
+      <text
+        key={lbl.id}
+        dy={px(lbl.fontPx * 0.35)}
+        fontSize={px(lbl.fontPx)}
+        fontWeight={lbl.selected ? 800 : 700}
+        letterSpacing={px(0.3)}
+        fill={fill}
+        stroke={base === "sat" && !lbl.selected ? "#0b1f3a" : "#ffffff"}
+        strokeWidth={px(lbl.selected ? 4 : 3.4)}
+        strokeLinejoin="round"
+        paintOrder="stroke"
+        style={{ pointerEvents: "none" }}
+      >
+        <textPath href={`#piste-name-${lbl.id}`} startOffset={lbl.line.centerM} textAnchor="middle">
+          {lbl.name}
+        </textPath>
+      </text>
+    );
+  };
 
   const drawnFoodIds = useRef<Set<string> | null>(null);
   drawnFoodIds.current = new Set(visibleLabels.foodPois.map((p) => p.id));
@@ -1601,41 +1767,13 @@ export function PisteMap({
           </g>
         ))}
 
-        {/* Piste Pill Labels */}
-        {visibleLabels.pisteLabels.map((lbl) => {
-          const w = px(lbl.name.length * 5.5 + 18);
-          const h = px(16.5);
-          return (
-            <g key={lbl.id} style={{ pointerEvents: "none" }}>
-              <rect
-                x={lbl.x - w / 2}
-                y={-lbl.y - h / 2}
-                width={w}
-                height={h}
-                rx={h / 2}
-                fill={lbl.selected ? "#0b1f3a" : "rgba(255,255,255,0.95)"}
-                stroke={lbl.selected ? "#0ea5e9" : lbl.color}
-                strokeWidth={px(lbl.selected ? 1.8 : 1.1)}
-              />
-              <circle
-                cx={lbl.x - w / 2 + px(7.5)}
-                cy={-lbl.y}
-                r={px(3.2)}
-                fill={lbl.color}
-              />
-              <text
-                x={lbl.x + px(3.5)}
-                y={-lbl.y + px(3.2)}
-                textAnchor="middle"
-                fontSize={px(9.2)}
-                fontWeight={600}
-                fill={lbl.selected ? "#ffffff" : "#0f1d2a"}
-              >
-                {lbl.name}
-              </text>
-            </g>
-          );
-        })}
+        {/* Piste names written along the trace */}
+        <defs>
+          {visibleLabels.pisteLabels.map((lbl) => (
+            <path key={lbl.id} id={`piste-name-${lbl.id}`} d={lbl.line.d} fill="none" />
+          ))}
+        </defs>
+        {visibleLabels.pisteLabels.filter((lbl) => !lbl.selected).map(renderPisteLabel)}
 
         {/* Lift Technical Badges (TSD6, TCD8/10, TSF4...) */}
         {visibleLabels.liftLabels.map((lbl) => {
@@ -1709,6 +1847,9 @@ export function PisteMap({
             </g>
           );
         })}
+
+        {/* The selected piste's name stays above every badge */}
+        {visibleLabels.pisteLabels.filter((lbl) => lbl.selected).map(renderPisteLabel)}
 
           </g>
         )}
