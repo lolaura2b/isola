@@ -1,8 +1,11 @@
+import { isTravelReversed } from "./direction-arrows.ts";
 import { isValidOutingSample } from "./friend-status.ts";
-import { haversine, project } from "./geo.ts";
+import { haversine, project, unproject } from "./geo.ts";
 import { liftSpecFor } from "./lift-specs.ts";
 import {
+  matchHere,
   relatedSegmentIds,
+  routePieces,
   segmentById,
   type Difficulty,
   type Match,
@@ -34,7 +37,7 @@ export type OutingVisit = {
 /** [x, y] in projected metres; a third value of 1 starts a new stroke. */
 export type TracePoint = [number, number] | [number, number, 1];
 
-type Anchor = { lon: number; lat: number; ts: number };
+type Anchor = { lon: number; lat: number; ts: number; segId?: string | null };
 
 export type OutingDay = {
   day: string;
@@ -66,6 +69,10 @@ export type OutingJournal = {
   days: Record<string, OutingDay>;
   /** Day the skier deleted while it was today: don't auto-start it again. */
   suppressedDay: string | null;
+  /** Last native GPS fix already counted (Android 1.4+). */
+  fixLog?: { id: string; seq: number };
+  /** Legacy outing fragments have been regrouped. */
+  legacyRepaired?: boolean;
 };
 
 export type OutingFix = {
@@ -76,6 +83,8 @@ export type OutingFix = {
   accuracy?: number | null;
   ele?: number | null;
   match: Match | null;
+  /** Rebuilt point inside a GPS gap: never sets the top speed. */
+  synthetic?: boolean;
 };
 
 export type AutoStartProbe = { day: string; movedM: number; last: Anchor | null };
@@ -330,13 +339,202 @@ function pushTrace(trace: TracePoint[], lon: number, lat: number, fresh: boolean
 
 const MAX_GAP_MS = 60_000;
 const MOVING_MPS = 1.2;
+/** Longest GPS gap that is still rebuilt along the ski domain. */
+export const MAX_BRIDGE_MS = 15 * 60_000;
+const BRIDGE_STEP_M = 25;
+
+type PathPt = { x: number; y: number; segId: string };
+
+function matchOf(segId: string): Match | null {
+  const seg = segmentById(segId);
+  if (!seg) return null;
+  return {
+    segId: seg.id,
+    name: seg.name,
+    kind: seg.kind,
+    difficulty: seg.difficulty,
+    aerialway: seg.aerialway,
+    distanceM: 0,
+    near: false,
+  };
+}
+
+const featureCache = new Map<string, PathPt[]>();
+
+/** All segments of a piste or lift, chained in travel order. */
+function featurePath(segId: string): PathPt[] {
+  const seg = segmentById(segId);
+  if (!seg) return [];
+  const key = seg.kind + "|" + seg.name + "|" + (seg.kind === "link" || !seg.name ? seg.id : "");
+  const cached = featureCache.get(key);
+  if (cached) return cached;
+  const parts = relatedSegmentIds(segId)
+    .map(segmentById)
+    .filter((s): s is Segment => Boolean(s && s.coords.length > 1))
+    .map((s) => {
+      const pts = segPoints(s).map((p) => ({ x: p.x, y: p.y, ele: p.ele, segId: s.id }));
+      return isTravelReversed(s) ? pts.reverse() : pts;
+    });
+  const up = seg.kind === "lift";
+  parts.sort((a, b) => (up ? a[0].ele - b[0].ele : b[0].ele - a[0].ele));
+  const out: PathPt[] = [];
+  while (parts.length) {
+    let pick = 0;
+    const tail = out[out.length - 1];
+    if (tail) {
+      let best = Infinity;
+      parts.forEach((p, i) => {
+        const dd = Math.hypot(p[0].x - tail.x, p[0].y - tail.y);
+        if (dd < best) {
+          best = dd;
+          pick = i;
+        }
+      });
+    }
+    for (const p of parts.splice(pick, 1)[0]) out.push({ x: p.x, y: p.y, segId: p.segId });
+  }
+  featureCache.set(key, out);
+  return out;
+}
+
+function locate(path: PathPt[], lon: number, lat: number) {
+  const p = project(lon, lat);
+  let along = 0;
+  let best = { dist: Infinity, along: 0 };
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    const t =
+      len > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (len * len))) : 0;
+    const dist = Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y);
+    if (dist < best.dist) best = { dist, along: along + len * t };
+    along += len;
+  }
+  return best;
+}
+
+function pointAt(path: PathPt[], cum: number[], at: number): PathPt {
+  let i = 1;
+  while (i < path.length - 1 && cum[i] < at) i++;
+  const a = path[i - 1];
+  const b = path[i];
+  const len = cum[i] - cum[i - 1];
+  const t = len > 0 ? Math.max(0, Math.min(1, (at - cum[i - 1]) / len)) : 0;
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, segId: b.segId };
+}
+
+function cumulative(path: PathPt[]) {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++)
+    cum.push(cum[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
+  return cum;
+}
+
+/** Path the skier most likely followed between two fixes separated by a gap. */
+function gapPath(
+  prev: Anchor,
+  fix: OutingFix,
+): { path: PathPt[]; from: number; to: number } | null {
+  const dtS = (fix.now - prev.ts) / 1000;
+  const before = prev.segId ? matchOf(prev.segId) : matchHere(prev.lon, prev.lat);
+  const after = fix.match;
+  if (!before || !after || before.kind === "link" || after.kind === "link") return null;
+  const plausible = (len: number) => len >= 40 && len / dtS >= MOVING_MPS && len / dtS <= 25;
+
+  if (sameFeature(before, after)) {
+    const path = featurePath(before.segId);
+    if (path.length > 1) {
+      const a = locate(path, prev.lon, prev.lat);
+      const b = locate(path, fix.lon, fix.lat);
+      const len = b.along - a.along;
+      if (a.dist < 80 && b.dist < 80 && plausible(len)) return { path, from: a.along, to: b.along };
+    }
+  }
+
+  const route = routePieces(prev.lon, prev.lat, fix.lon, fix.lat, 80);
+  if (!route || route.pieces.length === 0) return null;
+  const path: PathPt[] = [];
+  for (const piece of route.pieces) {
+    for (const [lon, lat] of piece.coords) path.push({ ...project(lon, lat), segId: piece.segId });
+  }
+  if (path.length < 2) return null;
+  const cum = cumulative(path);
+  const len = cum[cum.length - 1];
+  const straight = haversine(prev.lon, prev.lat, fix.lon, fix.lat);
+  if (!plausible(len)) return null;
+  // A long detour, or a route needing far more time than the gap, is a guess too far.
+  if (len > Math.max(straight * 2.2, straight + 400)) return null;
+  if (route.seconds > dtS * 2 + 60) return null;
+  return { path, from: 0, to: len };
+}
+
+function bridgeGap(d: OutingDay, prev: Anchor, fix: OutingFix): OutingDay | null {
+  const dtMs = fix.now - prev.ts;
+  if (dtMs > MAX_BRIDGE_MS) return null;
+  const g = gapPath(prev, fix);
+  if (!g) return null;
+  const cum = cumulative(g.path);
+  const len = g.to - g.from;
+  const n = Math.max(
+    2,
+    Math.ceil(dtMs / 20_000),
+    Math.min(Math.ceil(len / BRIDGE_STEP_M), Math.floor(dtMs / 1500)),
+  );
+  const speed = len / (dtMs / 1000);
+  let cur = d;
+  // Start the rebuilt stretch from the previous position on its own feature.
+  const startPt = pointAt(g.path, cum, g.from);
+  const startMatch = matchOf(startPt.segId);
+  if (startMatch && !cur.eleRef) {
+    const ll = unproject(startPt.x, startPt.y);
+    const ele = segmentElevationAt(startMatch.segId, ll.lon, ll.lat);
+    if (ele != null)
+      cur = {
+        ...cur,
+        eleRef: { ele, src: "map" + (startMatch.kind === "lift" ? "-lift" : "-ski") },
+      };
+  }
+  if (startMatch) cur = trackVisit(cur, startMatch, prev.ts, 0);
+  for (let i = 1; i < n; i++) {
+    const pt = pointAt(g.path, cum, g.from + (len * i) / n);
+    const ll = unproject(pt.x, pt.y);
+    cur = recordOnDay(cur, {
+      now: Math.round(prev.ts + (dtMs * i) / n),
+      lon: ll.lon,
+      lat: ll.lat,
+      speedMps: speed,
+      accuracy: fix.accuracy,
+      ele: null,
+      match: matchOf(pt.segId),
+      synthetic: true,
+    });
+  }
+  return recordOnDay(cur, { ...fix, synthetic: true, speedMps: speed });
+}
 
 export function recordOnDay(d: OutingDay, fix: OutingFix): OutingDay {
   if (d.status !== "running") return d;
   const acc = fix.accuracy;
   if (acc != null && Number.isFinite(acc) && acc > 25) return d;
-  const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now };
+  const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now, segId: fix.match?.segId ?? null };
   const prev = d.anchor;
+  if (prev && !fix.synthetic && fix.now > prev.ts) {
+    const gap = fix.now - prev.ts;
+    if (
+      gap > MAX_GAP_MS ||
+      (gap >= 15_000 && haversine(prev.lon, prev.lat, fix.lon, fix.lat) > 120)
+    ) {
+      const bridged = bridgeGap(d, prev, fix);
+      if (bridged) {
+        const top =
+          fix.match?.kind === "piste" ? Math.max(bridged.maxMps, fix.speedMps) : bridged.maxMps;
+        return { ...bridged, maxMps: top };
+      }
+    }
+  }
   if (!prev || fix.now - prev.ts > MAX_GAP_MS || fix.now < prev.ts) {
     return {
       ...d,
@@ -358,8 +556,11 @@ export function recordOnDay(d: OutingDay, fix: OutingFix): OutingDay {
   const implied = distM / (dtMs / 1000);
   const jitter = Math.max(4, (acc ?? 10) * 0.5);
   // No usable speed reading yet: let a little more movement build up.
-  if (fix.speedMps < MOVING_MPS && distM < jitter && dtMs < 6000) return d;
-  const moving = fix.speedMps >= MOVING_MPS || (distM >= jitter && implied >= MOVING_MPS);
+  if (!fix.synthetic && fix.speedMps < MOVING_MPS && distM < jitter && dtMs < 6000) return d;
+  const moving =
+    Boolean(fix.synthetic) ||
+    fix.speedMps >= MOVING_MPS ||
+    (distM >= jitter && implied >= MOVING_MPS);
   const moved = moving && distM > 1.5 ? distM : 0;
 
   let next: OutingDay = {
@@ -369,7 +570,7 @@ export function recordOnDay(d: OutingDay, fix: OutingFix): OutingDay {
     distanceM: d.distanceM + (isLift ? 0 : moved),
     movingMs: d.movingMs + (!isLift && moving ? dtMs : 0),
     liftMs: d.liftMs + (isLift ? dtMs : 0),
-    maxMps: isPiste ? Math.max(d.maxMps, fix.speedMps) : d.maxMps,
+    maxMps: isPiste && !fix.synthetic ? Math.max(d.maxMps, fix.speedMps) : d.maxMps,
     trace: moved > 0 ? pushTrace(d.trace, fix.lon, fix.lat, false) : d.trace,
   };
 
@@ -407,11 +608,22 @@ export function probeAutoStart(
   const base: AutoStartProbe = probe && probe.day === day ? probe : { day, movedM: 0, last: null };
   const acc = fix.accuracy;
   if (acc != null && Number.isFinite(acc) && acc > 25) return { probe: base, start: false };
-  const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now };
+  const here: Anchor = {
+    lon: fix.lon,
+    lat: fix.lat,
+    ts: fix.now,
+    segId: isNamedFeature(fix.match) ? fix.match.segId : null,
+  };
   if (!isNamedFeature(fix.match)) {
     return { probe: { ...base, last: here }, start: false };
   }
   const prev = base.last;
+  if (prev && prev.segId && fix.now - prev.ts > MAX_GAP_MS && fix.now - prev.ts <= MAX_BRIDGE_MS) {
+    const gapM = haversine(prev.lon, prev.lat, fix.lon, fix.lat);
+    const gapMps = gapM / ((fix.now - prev.ts) / 1000);
+    if (gapM >= AUTO_START_M * 3 && gapMps >= MOVING_MPS && gapMps <= 25)
+      return { probe: { day, movedM: base.movedM + gapM, last: here }, start: true };
+  }
   if (!prev || fix.now - prev.ts > MAX_GAP_MS)
     return { probe: { ...base, last: here }, start: false };
   const dtMs = fix.now - prev.ts;
@@ -444,7 +656,12 @@ export function recordFix(
     if (!canAutoStart(base, fix.now)) return { journal: base, probe: null };
     const res = probeAutoStart(probe, fix);
     if (!res.start) return { journal: base, probe: res.probe };
-    return { journal: withDay(base, recordOnDay(newDay(fix.now), fix)), probe: null };
+    const from = probe?.last;
+    let day = newDay(fix.now);
+    if (from?.segId && fix.now - from.ts > MAX_GAP_MS && dayKeyOf(from.ts) === day.day) {
+      day = { ...newDay(from.ts), anchor: from };
+    }
+    return { journal: withDay(base, recordOnDay(day, fix)), probe: null };
   }
   const next = recordOnDay(d, fix);
   return { journal: next === d ? base : withDay(base, next), probe: null };
@@ -569,7 +786,7 @@ export function migrateLegacyOuting(raw: unknown, now: number): OutingDay | null
   const startedAt = num(o.startedAt);
   if (!startedAt) return null;
   const legacyVisits = [...(Array.isArray(o.visits) ? o.visits : []), ...(o.open ? [o.open] : [])];
-  const visits: OutingVisit[] = [];
+  const fragments: OutingVisit[] = [];
   let downM = 0;
   let upM = 0;
   for (const v of legacyVisits) {
@@ -588,13 +805,22 @@ export function migrateLegacyOuting(raw: unknown, now: number): OutingDay | null
     const share = lengthM > 0 ? Math.min(1, visit.distanceM / lengthM) : 0;
     if (visit.kind === "lift") upM += dropM * share;
     else downM += dropM * share;
-    if (!isConfirmedVisit(visit)) continue;
-    const last = visits[visits.length - 1];
-    if (last && sameFeature(last, visit) && visit.startedAt - last.endedAt <= MERGE_GAP_MS) {
-      last.endedAt = visit.endedAt;
-      last.distanceM += visit.distanceM;
-    } else visits.push(visit);
+    // Older versions split a run at every flicker: regroup the pieces before judging them.
+    let target: OutingVisit | null = null;
+    for (let i = fragments.length - 1; i >= 0; i--) {
+      const f = fragments[i];
+      if (sameFeature(f, visit)) {
+        if (visit.startedAt - f.endedAt <= MERGE_GAP_MS) target = f;
+        break;
+      }
+      if (isConfirmedVisit(f) || visit.startedAt - f.startedAt > MERGE_GAP_MS) break;
+    }
+    if (target) {
+      target.endedAt = Math.max(target.endedAt, visit.endedAt);
+      target.distanceM += visit.distanceM;
+    } else fragments.push(visit);
   }
+  const visits = fragments.filter(isConfirmedVisit);
   const day = dayKeyOf(startedAt);
   const isToday = day === dayKeyOf(now);
   const lastVisitEnd = legacyVisits.reduce((m, v) => Math.max(m, num(v?.endedAt)), startedAt);
@@ -640,7 +866,48 @@ function sanitizeDay(raw: unknown): OutingDay | null {
   } as OutingDay;
 }
 
-export function loadJournal(store: OutingStorage | null, now: number): OutingJournal {
+/** Puts back legacy runs that an earlier migration dropped as scattered pieces. */
+function repairLegacy(store: OutingStorage, j: OutingJournal, now: number): OutingJournal {
+  if (j.legacyRepaired) return j;
+  let raw: string | null = null;
+  try {
+    raw = store.getItem(LEGACY_OUTING_STORAGE_KEY);
+  } catch {
+    return j;
+  }
+  if (!raw) return j;
+  let next: OutingJournal = { ...j, legacyRepaired: true };
+  try {
+    const legacy = migrateLegacyOuting(JSON.parse(raw), now);
+    const d = legacy ? j.days[legacy.day] : null;
+    if (legacy && d && d.startedAt === legacy.startedAt) {
+      const missing = legacy.visits.filter(
+        (v) =>
+          !d.visits.some(
+            (w) =>
+              sameFeature(w, v) &&
+              w.startedAt <= v.endedAt + MERGE_GAP_MS &&
+              v.startedAt <= w.endedAt + MERGE_GAP_MS,
+          ),
+      );
+      if (missing.length) {
+        const visits = [...d.visits, ...missing].sort((a, b) => a.startedAt - b.startedAt);
+        next = withDay(next, { ...d, visits });
+      }
+    }
+  } catch {
+    // Unreadable legacy data: nothing to repair.
+  }
+  saveJournal(store, next);
+  return next;
+}
+
+export function loadJournal(
+  store: OutingStorage | null,
+  now: number,
+  opts?: { deferRollover?: boolean },
+): OutingJournal {
+  const settle = (j: OutingJournal) => (opts?.deferRollover ? j : rollover(j, now));
   if (!store) return emptyJournal();
   let raw: string | null = null;
   try {
@@ -656,14 +923,15 @@ export function loadJournal(store: OutingStorage | null, now: number): OutingJou
         const d = sanitizeDay(v);
         if (d) days[d.day] = d;
       }
-      return rollover(
-        {
-          version: 1,
-          days,
-          suppressedDay: typeof parsed.suppressedDay === "string" ? parsed.suppressedDay : null,
-        },
-        now,
-      );
+      const j: OutingJournal = {
+        version: 1,
+        days,
+        suppressedDay: typeof parsed.suppressedDay === "string" ? parsed.suppressedDay : null,
+      };
+      const log = parsed.fixLog;
+      if (log && typeof log.id === "string" && Number.isFinite(log.seq)) j.fixLog = log;
+      if (parsed.legacyRepaired) j.legacyRepaired = true;
+      return settle(repairLegacy(store, j, now));
     } catch {
       return emptyJournal();
     }
@@ -671,7 +939,9 @@ export function loadJournal(store: OutingStorage | null, now: number): OutingJou
   try {
     const legacy = store.getItem(LEGACY_OUTING_STORAGE_KEY);
     const d = legacy ? migrateLegacyOuting(JSON.parse(legacy), now) : null;
-    const j = d ? withDay(emptyJournal(), d) : emptyJournal();
+    const j: OutingJournal = d
+      ? { ...withDay(emptyJournal(), d), legacyRepaired: true }
+      : emptyJournal();
     saveJournal(store, j);
     return j;
   } catch {

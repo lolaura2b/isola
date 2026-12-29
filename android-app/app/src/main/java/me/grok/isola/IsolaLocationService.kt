@@ -342,6 +342,7 @@ class IsolaLocationService : Service() {
         lastCleanSpeedMps = trustedSpeed
 
         lastLocation = location
+        if (!isTeleportSpike) FixLog.append(this, location)
         locationCallback?.invoke(location)
 
         if (!isAppInForeground && (trustedSpeed >= 1.0 || now - lastMovedAtMs <= MOVING_HOLD_MS)) {

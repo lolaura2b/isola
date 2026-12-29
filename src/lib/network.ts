@@ -685,6 +685,36 @@ function signature(steps: RouteStep[]) {
     .join(">");
 }
 
+export type RoutePiece = { segId: string; lengthM: number; coords: [number, number][] };
+
+/** Raw pieces of the best route between two points, or null when none exists. */
+export function routePieces(
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  maxSnapM: number,
+): { pieces: RoutePiece[]; seconds: number } | null {
+  let found: PathEdge[] | null = null;
+  const plan = planRouteCore(
+    fromLon,
+    fromLat,
+    toLon,
+    toLat,
+    { maxStartDist: maxSnapM, maxGoalDist: maxSnapM },
+    null,
+    (edges) => {
+      found = edges;
+    },
+  );
+  const edges = found as PathEdge[] | null;
+  if (!plan.ok || !edges) return null;
+  return {
+    pieces: edges.map((e) => ({ segId: e.segId, lengthM: e.lengthM, coords: e.coords })),
+    seconds: plan.seconds,
+  };
+}
+
 export function planRoute(
   fromLon: number,
   fromLat: number,
@@ -731,6 +761,7 @@ function planRouteCore(
   toLat: number,
   options: RouteOptions | undefined,
   closed: ReadonlySet<string> | null,
+  onEdges?: (edges: PathEdge[]) => void,
 ): RoutePlan {
   const level: SkierLevel = options?.level ?? "all";
   const maxStartDist = options?.maxStartDist ?? 460;
@@ -867,6 +898,10 @@ function planRouteCore(
       return { ok: false, reason };
     }
     const primary = collapse(primaryEdges);
+    if (onEdges) {
+      onEdges(primaryEdges);
+      return { ok: true, ...primary, alt: null };
+    }
     if (primary.distanceM < 35) {
       return { ok: true, steps: [], distanceM: 0, seconds: 0, line: [], alt: null };
     }

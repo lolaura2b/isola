@@ -150,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString IsolaPisteAndroid/1.3"
+            userAgentString = "$userAgentString IsolaPisteAndroid/1.4"
         }
 
         webView.addJavascriptInterface(IsolaNativeBridge(), "IsolaNative")
@@ -486,6 +486,15 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun isForeground(): Boolean = IsolaLocationService.isAppInForeground
+
+        @JavascriptInterface
+        fun readFixLog(afterSeq: Double): String =
+            try { FixLog.read(applicationContext, afterSeq.toLong()) } catch (_: Exception) { "" }
+
+        @JavascriptInterface
+        fun ackFixLog(upToSeq: Double) {
+            try { FixLog.ack(applicationContext, upToSeq.toLong()) } catch (_: Exception) {}
+        }
 
         @JavascriptInterface
         fun requestBackgroundLocation() {
