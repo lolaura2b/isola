@@ -12,6 +12,7 @@ import {
   statusFromIcon,
   LUMIPLAN_SOURCE_URL,
   RESORT_STATUS_TTL_MS,
+  RESORT_STATUS_FORCE_MIN_AGE_MS,
 } from "./lumiplan-status.ts";
 import { catalog, pois, resort } from "./network.ts";
 import { closedSegmentIdsOf, itemLiveStatus } from "./resort-status-client.ts";
@@ -200,6 +201,42 @@ describe("lumiplan-status: server cache", () => {
     const empty = await getResortStatus({ fetchImpl, now });
     assert.equal(empty.stale, true);
     assert.deepEqual(empty.segments, {});
+    resetResortStatusCache();
+  });
+
+  it("forced refresh refetches Lumiplan unless the cached bulletin is under a minute old", async () => {
+    resetResortStatusCache();
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      return new Response(html, { status: 200 });
+    }) as unknown as typeof fetch;
+    let t = 5_000_000;
+    const now = () => t;
+    const force = { fetchImpl, now, force: true, forceMaxAgeMs: RESORT_STATUS_FORCE_MIN_AGE_MS };
+
+    assert.equal(RESORT_STATUS_FORCE_MIN_AGE_MS, 60_000);
+    await getResortStatus({ fetchImpl, now });
+    assert.equal(calls, 1);
+
+    t += 30_000;
+    await getResortStatus(force);
+    assert.equal(calls, 1, "a bulletin fetched 30 s ago is reused");
+
+    t += 30_000;
+    await getResortStatus(force);
+    assert.equal(calls, 2, "after a minute the forced refresh goes to Lumiplan");
+
+    t += 5 * 60_000;
+    await getResortStatus({ fetchImpl, now });
+    assert.equal(calls, 2, "normal reads still use the 30-minute cache");
+
+    await getResortStatus(force);
+    assert.equal(calls, 3, "a manual tap after 5 minutes gets a fresh bulletin");
+
+    t += 2 * 60_000;
+    await getResortStatus({ fetchImpl, now, force: true });
+    assert.equal(calls, 4, "force without a minimum age always refetches");
     resetResortStatusCache();
   });
 });

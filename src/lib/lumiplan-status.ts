@@ -13,6 +13,8 @@ export const LUMIPLAN_SOURCE_URL =
 
 export const RESORT_STATUS_TTL_MS = 30 * 60 * 1000;
 export const LUMIPLAN_FETCH_TIMEOUT_MS = 7000;
+/** Minimum age of the cached bulletin before a manual (forced) refresh refetches Lumiplan. */
+export const RESORT_STATUS_FORCE_MIN_AGE_MS = 60 * 1000;
 
 export type LiveStatus = "open" | "closed" | "scheduled" | "delayed";
 export type LiveStatusOrUnknown = LiveStatus | "unknown";
@@ -458,11 +460,19 @@ const EMPTY_SUMMARY: ResortStatusSummary = {
  * an empty (all "unknown") payload is returned so the app never breaks.
  */
 export async function getResortStatus(
-  opts: { fetchImpl?: typeof fetch; now?: () => number; force?: boolean } = {},
+  opts: {
+    fetchImpl?: typeof fetch;
+    now?: () => number;
+    force?: boolean;
+    /** With `force`, a cached bulletin younger than this is still returned. */
+    forceMaxAgeMs?: number;
+  } = {},
 ): Promise<ResortStatus> {
   const now = opts.now ?? Date.now;
   const fetchImpl = opts.fetchImpl ?? fetch;
-  if (!opts.force && cache && now() - cache.at < RESORT_STATUS_TTL_MS) return cache.status;
+  // A forced refresh still reuses a very recent bulletin, so repeated taps can't hammer Lumiplan.
+  const maxAge = opts.force ? Math.max(0, opts.forceMaxAgeMs ?? 0) : RESORT_STATUS_TTL_MS;
+  if (cache && now() - cache.at < maxAge) return cache.status;
   if (inflight) return inflight;
 
   inflight = (async () => {

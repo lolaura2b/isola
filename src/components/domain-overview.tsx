@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CableCar, CloudSun, MountainSnow, RefreshCw, Snowflake, TriangleAlert, Wind } from "lucide-react";
 import { bulletinTimeLabel, domainOpenCounts } from "@/lib/domain-status";
 import type { DomainFilter } from "@/lib/domain-helpers";
@@ -74,6 +74,8 @@ const WIND_SHORT: Record<string, string> = {
   "Sud Est": "SE",
 };
 
+const MIN_SPIN_MS = 1000;
+
 const fr = (n: number) => n.toString().replace(".", ",");
 
 export function DomainOverview({
@@ -131,6 +133,42 @@ export function DomainOverview({
   ];
 
   const time = bulletinTimeLabel(status?.updatedAtLabel);
+
+  // Keep the arrow spinning for at least a second after a tap, even if the answer is instant.
+  const [tapSpin, setTapSpin] = useState(false);
+  const spinTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(spinTimer.current), []);
+  const handleRefresh = () => {
+    setTapSpin(true);
+    window.clearTimeout(spinTimer.current);
+    spinTimer.current = window.setTimeout(() => setTapSpin(false), MIN_SPIN_MS);
+    onRefresh?.();
+  };
+  const spinning = refreshing || tapSpin;
+
+  // Brief highlight of the time when a tap brought back a newer bulletin.
+  const [flash, setFlash] = useState(false);
+  const awaitingTap = useRef<string | null>(null);
+  const label = status?.updatedAtLabel ?? null;
+  const fetchedAt = status?.fetchedAt ?? null;
+  const lastFetched = useRef(fetchedAt);
+  useEffect(() => {
+    if (fetchedAt === lastFetched.current) return;
+    lastFetched.current = fetchedAt;
+    if (awaitingTap.current === null) return;
+    if (label === awaitingTap.current) {
+      awaitingTap.current = null;
+      return;
+    }
+    awaitingTap.current = null;
+    setFlash(true);
+    const id = window.setTimeout(() => setFlash(false), 1200);
+    return () => window.clearTimeout(id);
+  }, [fetchedAt, label]);
+  const onPillTap = () => {
+    awaitingTap.current = label ?? "";
+    handleRefresh();
+  };
   const conditions = summary?.conditions;
   const weather = conditions?.weather;
   const risk = summary?.avalancheRisk ?? null;
@@ -164,7 +202,7 @@ export function DomainOverview({
                 ? `${ring.label} : ${ring.count.open} sur ${ring.count.total} ouvertes`
                 : `${ring.label} : statut indisponible, ${ring.count.total} au total`
             }
-            className={`flex min-w-0 flex-col items-center gap-1 rounded-xl border px-0 py-1.5 transition focus-visible:outline-2 focus-visible:outline-sky-500 ${
+            className={`relative z-10 flex min-w-0 flex-col items-center gap-1 rounded-xl border px-0 py-1.5 transition focus-visible:outline-2 focus-visible:outline-sky-500 ${
               ring.active
                 ? "border-[#0b1f3a] bg-sky-50 ring-1 ring-[#0b1f3a]"
                 : "border-transparent bg-slate-50 hover:bg-slate-100"
@@ -194,31 +232,40 @@ export function DomainOverview({
               ? "Ouvertes / total · données partielles"
               : "Ouvertes / total"}
         </span>
-        {(time || onRefresh) && (
-          <span className="flex shrink-0 items-center gap-1">
-            {time && (
+        {(time || onRefresh) &&
+          (onRefresh ? (
+            <button
+              type="button"
+              onClick={onPillTap}
+              aria-label="Actualiser le bulletin officiel"
+              aria-busy={spinning || undefined}
+              className="relative -my-3.5 -mr-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-slate-500 after:absolute after:inset-x-0 after:top-full after:h-2 after:content-[''] active:bg-slate-100 focus-visible:outline-2 focus-visible:outline-sky-600"
+            >
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-1 transition-colors duration-500 ${
+                  flash ? "bg-sky-100 text-sky-800" : ""
+                }`}
+              >
+                {time && (
+                  <span title={status?.updatedAtLabel ?? undefined}>
+                    Bulletin officiel · {time}
+                    {status?.stale ? " · non actualisé" : ""}
+                  </span>
+                )}
+                <RefreshCw
+                  className={`size-3 text-slate-400 ${spinning ? "animate-spin motion-reduce:animate-none" : ""}`}
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+          ) : (
+            <span className="flex shrink-0 items-center gap-1">
               <span title={status?.updatedAtLabel ?? undefined}>
                 Bulletin officiel · {time}
                 {status?.stale ? " · non actualisé" : ""}
               </span>
-            )}
-            {onRefresh && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={refreshing}
-                aria-label="Actualiser l'état du domaine"
-                title="Actualiser l'état du domaine"
-                className="-my-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-2 focus-visible:outline-sky-600 disabled:cursor-default"
-              >
-                <RefreshCw
-                  className={`size-3 ${refreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-          </span>
-        )}
+            </span>
+          ))}
       </div>
 
       {hasConditions && summary && (
