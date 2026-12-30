@@ -392,3 +392,6 @@ describe("storage and migration", () => {
     assert.deepEqual(loadJournal(memStore({ [OUTINGS_STORAGE_KEY]: "{oops" }), T0), emptyJournal());
   });
 });
+
+// Runs the recap accuracy simulations with the outing tests.
+await import("./recap-accuracy.test.ts");

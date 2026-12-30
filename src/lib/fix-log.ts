@@ -3,8 +3,13 @@ import { haversine } from "./geo.ts";
 import type { IsolaNativeApi } from "./native-bridge.ts";
 import { matchHere, type Match } from "./network.ts";
 import {
+  cleanAndMatchBatch,
+  emptyCleanState,
+  flushClean,
+  type CleanState,
+} from "./outing-clean.ts";
+import {
   dayKeyOf,
-  recordFix,
   todayOf,
   type AutoStartProbe,
   type OutingFix,
@@ -64,6 +69,8 @@ export function parseFixLog(raw: string): { id: string; fixes: LoggedFix[] } | n
 export type ReplayState = {
   probe: AutoStartProbe | null;
   prev: OutingFix | null;
+  /** GPS cleaning & HMM state (in memory only). */
+  clean?: CleanState;
 };
 
 function toOutingFix(f: LoggedFix, prev: OutingFix | null): OutingFix {
@@ -109,9 +116,27 @@ export function replayFixLog(
   let j = journal;
   let { probe, prev } = state;
   let count = 0;
+  let clean: CleanState = state.clean ?? { ...emptyCleanState(), probe };
+  let cleanSeen = false;
   let cursor = j.fixLog ?? null;
   let firstAttach = !cursor;
   const latestDay = Object.keys(j.days).sort().pop() ?? "";
+
+  let pending: OutingFix[] = [];
+  let pendingDay = "";
+
+  const flushPending = () => {
+    if (pending.length === 0) return;
+    clean = clean.probe === probe || cleanSeen ? clean : { ...clean, probe };
+    cleanSeen = true;
+    const res = cleanAndMatchBatch(j, clean, pending);
+    clean = res.state;
+    j = res.journal;
+    probe = clean.probe;
+    pending = [];
+    pendingDay = "";
+  };
+
   for (let batch = 0; batch < 60; batch++) {
     let parsed: ReturnType<typeof parseFixLog>;
     try {
@@ -132,9 +157,11 @@ export function replayFixLog(
       if (f.ts > now + 60_000) continue;
       const day = dayKeyOf(f.ts);
       if (latestDay && day < latestDay) continue;
+      if (pendingDay && day !== pendingDay) flushPending();
       const d = todayOf(j, f.ts);
       if (d) {
         if (d.status !== "running") {
+          flushPending();
           prev = null;
           continue;
         }
@@ -144,12 +171,21 @@ export function replayFixLog(
       } else if (j.suppressedDay === day) continue;
       const fix = toOutingFix(f, prev);
       prev = fix;
-      const res = recordFix(j, fix, probe);
-      j = res.journal;
-      probe = res.probe;
+      pending.push(fix);
+      pendingDay = day;
       count++;
     }
     j = { ...j, fixLog: cursor };
   }
-  return { journal: j, state: { probe, prev }, count };
+
+  flushPending();
+
+  const lastRaw = clean.filter?.lastT ?? 0;
+  if (count > 0 && lastRaw && now - lastRaw > 8_000) {
+    const res = flushClean(j, clean);
+    j = res.journal;
+    clean = res.state;
+    probe = clean.probe;
+  }
+  return { journal: j, state: { probe, prev, clean }, count };
 }

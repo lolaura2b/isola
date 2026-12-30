@@ -21,7 +21,9 @@ import { project } from "./geo.ts";
 const MIN = 60_000;
 const BASE_TS = Date.UTC(2026, 11, 30, 8, 30, 0); // 09:30 Europe/Paris
 
-function makeVisit(partial: Partial<OutingVisit> & { segId: string; startedAt: number; endedAt: number }): OutingVisit {
+function makeVisit(
+  partial: Partial<OutingVisit> & { segId: string; startedAt: number; endedAt: number },
+): OutingVisit {
   return {
     kind: "piste",
     name: "Test",
@@ -32,7 +34,9 @@ function makeVisit(partial: Partial<OutingVisit> & { segId: string; startedAt: n
   };
 }
 
-function makeDay(visits: OutingVisit[]): Pick<OutingDay, "day" | "visits" | "startedAt" | "endedAt" | "lastSeenAt"> {
+function makeDay(
+  visits: OutingVisit[],
+): Pick<OutingDay, "day" | "visits" | "startedAt" | "endedAt" | "lastSeenAt"> {
   const startedAt = visits.length ? Math.min(...visits.map((v) => v.startedAt)) : BASE_TS;
   const endedAt = visits.length ? Math.max(...visits.map((v) => v.endedAt)) : BASE_TS;
   return {
@@ -64,8 +68,23 @@ const fakeLookup = (id: string) => FAKE_TRACES[id] ?? null;
 
 describe("day-replay timeline builder", () => {
   it("orders visits chronologically regardless of input order", () => {
-    const v1 = makeVisit({ segId: "liftA", kind: "lift", name: "Mercantour", difficulty: null, aerialway: "gondola", startedAt: BASE_TS, endedAt: BASE_TS + 8 * MIN });
-    const v2 = makeVisit({ segId: "pisteB", kind: "piste", name: "Coq", difficulty: "intermediate", startedAt: BASE_TS + 8 * MIN + 30_000, endedAt: BASE_TS + 14 * MIN });
+    const v1 = makeVisit({
+      segId: "liftA",
+      kind: "lift",
+      name: "Mercantour",
+      difficulty: null,
+      aerialway: "gondola",
+      startedAt: BASE_TS,
+      endedAt: BASE_TS + 8 * MIN,
+    });
+    const v2 = makeVisit({
+      segId: "pisteB",
+      kind: "piste",
+      name: "Coq",
+      difficulty: "intermediate",
+      startedAt: BASE_TS + 8 * MIN + 30_000,
+      endedAt: BASE_TS + 14 * MIN,
+    });
 
     const tl = buildDayReplay(makeDay([v2, v1]), fakeLookup);
     assert.ok(tl);
@@ -76,9 +95,27 @@ describe("day-replay timeline builder", () => {
   });
 
   it("skips visits with missing official traces gracefully", () => {
-    const v1 = makeVisit({ segId: "liftA", kind: "lift", name: "Mercantour", startedAt: BASE_TS, endedAt: BASE_TS + 6 * MIN });
-    const missing = makeVisit({ segId: "w_unknown_999", kind: "piste", name: "Hors-piste", startedAt: BASE_TS + 7 * MIN, endedAt: BASE_TS + 11 * MIN });
-    const v2 = makeVisit({ segId: "pisteB", kind: "piste", name: "Coq", startedAt: BASE_TS + 12 * MIN, endedAt: BASE_TS + 18 * MIN });
+    const v1 = makeVisit({
+      segId: "liftA",
+      kind: "lift",
+      name: "Mercantour",
+      startedAt: BASE_TS,
+      endedAt: BASE_TS + 6 * MIN,
+    });
+    const missing = makeVisit({
+      segId: "w_unknown_999",
+      kind: "piste",
+      name: "Hors-piste",
+      startedAt: BASE_TS + 7 * MIN,
+      endedAt: BASE_TS + 11 * MIN,
+    });
+    const v2 = makeVisit({
+      segId: "pisteB",
+      kind: "piste",
+      name: "Coq",
+      startedAt: BASE_TS + 12 * MIN,
+      endedAt: BASE_TS + 18 * MIN,
+    });
 
     const tl = buildDayReplay(makeDay([v1, missing, v2]), fakeLookup);
     assert.ok(tl);
@@ -92,11 +129,29 @@ describe("day-replay timeline builder", () => {
   });
 
   it("compresses long pauses (>= 15 min) with a long-pause marker and short gaps (>= 2 min) without one", () => {
-    const v1 = makeVisit({ segId: "liftA", kind: "lift", name: "Lift A", startedAt: BASE_TS, endedAt: BASE_TS + 8 * MIN });
+    const v1 = makeVisit({
+      segId: "liftA",
+      kind: "lift",
+      name: "Lift A",
+      startedAt: BASE_TS,
+      endedAt: BASE_TS + 8 * MIN,
+    });
     // 5-min short gap (queue)
-    const v2 = makeVisit({ segId: "pisteB", kind: "piste", name: "Piste B", startedAt: BASE_TS + 13 * MIN, endedAt: BASE_TS + 20 * MIN });
+    const v2 = makeVisit({
+      segId: "pisteB",
+      kind: "piste",
+      name: "Piste B",
+      startedAt: BASE_TS + 13 * MIN,
+      endedAt: BASE_TS + 20 * MIN,
+    });
     // 45-min lunch pause + spatial jump to liftC
-    const v3 = makeVisit({ segId: "liftC", kind: "lift", name: "Lift C", startedAt: BASE_TS + 65 * MIN, endedAt: BASE_TS + 75 * MIN });
+    const v3 = makeVisit({
+      segId: "liftC",
+      kind: "lift",
+      name: "Lift C",
+      startedAt: BASE_TS + 65 * MIN,
+      endedAt: BASE_TS + 75 * MIN,
+    });
 
     const tl = buildDayReplay(makeDay([v1, v2, v3]), fakeLookup);
     assert.ok(tl);
@@ -118,8 +173,20 @@ describe("day-replay timeline builder", () => {
   });
 
   it("samples intro, active visits, pauses, glides, and outro accurately", () => {
-    const v1 = makeVisit({ segId: "liftA", kind: "lift", name: "Lift A", startedAt: BASE_TS, endedAt: BASE_TS + 10 * MIN });
-    const v2 = makeVisit({ segId: "liftC", kind: "lift", name: "Lift C", startedAt: BASE_TS + 50 * MIN, endedAt: BASE_TS + 60 * MIN });
+    const v1 = makeVisit({
+      segId: "liftA",
+      kind: "lift",
+      name: "Lift A",
+      startedAt: BASE_TS,
+      endedAt: BASE_TS + 10 * MIN,
+    });
+    const v2 = makeVisit({
+      segId: "liftC",
+      kind: "lift",
+      name: "Lift C",
+      startedAt: BASE_TS + 50 * MIN,
+      endedAt: BASE_TS + 60 * MIN,
+    });
 
     const tl = buildDayReplay(makeDay([v1, v2]), fakeLookup);
     assert.ok(tl);
@@ -157,8 +224,23 @@ describe("day-replay timeline builder", () => {
   });
 
   it("works with real Isola 2000 official map traces", () => {
-    const v1 = makeVisit({ segId: "w23079472", kind: "lift", name: "Mercantour", difficulty: null, aerialway: "gondola", startedAt: BASE_TS, endedAt: BASE_TS + 8 * MIN });
-    const v2 = makeVisit({ segId: "w23100301", kind: "piste", name: "Coq", difficulty: "intermediate", startedAt: BASE_TS + 9 * MIN, endedAt: BASE_TS + 15 * MIN });
+    const v1 = makeVisit({
+      segId: "w23079472",
+      kind: "lift",
+      name: "Mercantour",
+      difficulty: null,
+      aerialway: "gondola",
+      startedAt: BASE_TS,
+      endedAt: BASE_TS + 8 * MIN,
+    });
+    const v2 = makeVisit({
+      segId: "w23100301",
+      kind: "piste",
+      name: "Coq",
+      difficulty: "intermediate",
+      startedAt: BASE_TS + 9 * MIN,
+      endedAt: BASE_TS + 15 * MIN,
+    });
     const tl = buildDayReplay(makeDay([v1, v2]));
     assert.ok(tl);
     assert.equal(tl.visits.length, 2);
@@ -183,7 +265,10 @@ describe("day-replay timeline builder", () => {
 
     const vbFollow = computeFollowViewBox(1400, 700, 412 / 915);
     assert.ok(vbFollow.w > 0 && vbFollow.h > 0);
-    const vbOver = computeOverviewViewBox({ minX: 1000, maxX: 1700, minY: 380, maxY: 1150 }, 412 / 915);
+    const vbOver = computeOverviewViewBox(
+      { minX: 1000, maxX: 1700, minY: 380, maxY: 1150 },
+      412 / 915,
+    );
     assert.ok(vbOver.w >= 700);
   });
 
@@ -310,10 +395,11 @@ describe("day-replay timeline builder", () => {
         // Starts where Sapins meets Chamois, not at the top of Chamois.
         const top = full[0];
         assert.ok(Math.hypot(chamois.trace[0][0] - top[0], chamois.trace[0][1] - top[1]) > 200);
-        // Full pistes stay full.
+        // Full pistes stay full when the trace reaches within 60 m of the top.
         for (const id of [SAPINS, SIERRA]) {
           const s: ReplayVisitStep = tl!.visits.find((x) => x.visit.segId === id)!;
-          assert.equal(s.fromFraction, 0, id);
+          if (max >= 360) assert.equal(s.fromFraction, 0, id);
+          else assert.ok(s.fromFraction <= 0.2, id + " entry " + s.fromFraction);
           assert.equal(s.toFraction, 1, id);
         }
         // Glides connect the real exit and entry points: all short.
@@ -349,7 +435,8 @@ describe("day-replay timeline builder", () => {
       const tl = buildDayReplay(dayWith(joinedVisits()))!;
       const chamois = tl.visits.find((s) => s.visit.segId === CHAMOIS)!;
       assert.equal(chamois.portionSource, "distance");
-      assert.ok(Math.abs(chamois.fromFraction - 0.6) < 0.03, "entry " + chamois.fromFraction);
+      // The junction with Sapins on Chamois is slightly below the distance estimate.
+      assert.ok(Math.abs(chamois.fromFraction - 0.66) < 0.03, "entry " + chamois.fromFraction);
       assert.equal(chamois.toFraction, 1);
       const sapins = tl.visits.find((s) => s.visit.segId === SAPINS)!;
       assert.equal(sapins.fromFraction, 0);
@@ -372,9 +459,17 @@ describe("day-replay timeline builder", () => {
         const tl = buildDayReplay(dayWith(visits, trace))!;
         const lift = tl.visits[0];
         assert.equal(lift.visit.kind, "lift");
-        assert.equal(lift.fromFraction, 0);
+        if (trace) {
+          // Recording started half-way up the lift: only the first lift may start there.
+          assert.ok(
+            Math.abs(lift.fromFraction - 0.5) < 0.03,
+            "first lift entry " + lift.fromFraction,
+          );
+        } else {
+          assert.equal(lift.fromFraction, 0);
+          assert.equal(lift.trace.length, officialTrace(MERCANTOUR)!.length);
+        }
         assert.equal(lift.toFraction, 1);
-        assert.equal(lift.trace.length, officialTrace(MERCANTOUR)!.length);
       }
     });
 
