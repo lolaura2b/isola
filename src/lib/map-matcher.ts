@@ -653,7 +653,7 @@ export function matchTrack(
     rawMatched[i] = {
       t: inputs[i].t,
       segId: prep ? prep.seg.id : null,
-      kind: prep ? prep.seg.kind : null,
+      kind: prep && prep.seg.kind !== "link" ? prep.seg.kind : null,
       name: prep ? prep.seg.name : null,
       alongM: prep ? along : 0,
       fraction: prep && prep.lengthM > 0 ? Math.max(0, Math.min(1, along / prep.lengthM)) : 0,
@@ -753,7 +753,7 @@ export function stepOnlineMatcher(
   state: OnlineMatcherState,
   input: MatcherInput,
 ): { state: OnlineMatcherState; points: MatchedPoint[] } {
-  const preps = getPrepared();
+  const preps = prepareAll();
   const prevBeam = state.beam;
   const cands = candidatesFor(preps, input, prevBeam);
 
@@ -823,7 +823,7 @@ export function stepOnlineMatcher(
   const pt: MatchedPoint = {
     t: input.t,
     segId: prep ? prep.seg.id : null,
-    kind: prep ? prep.seg.kind : null,
+    kind: prep && prep.seg.kind !== "link" ? prep.seg.kind : null,
     name: prep ? prep.seg.name : null,
     alongM: prep ? along : 0,
     fraction: prep && prep.lengthM > 0 ? Math.max(0, Math.min(1, along / prep.lengthM)) : 0,

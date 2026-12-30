@@ -371,3 +371,21 @@ test("performance: 30,000 fixes match quickly without UI freeze", () => {
   assert.ok(points.length >= 30_000);
   assert.ok(elapsedMs < 2500, `30k fixes matched in ${Math.round(elapsedMs)}ms (<2500ms)`);
 });
+
+test("replay at 12 m noise never hops or jumps back to a piste top on the official plan", () => {
+  const sim = simulate(buildDay(), { sigma: 12, acc: 18, dtS: 2, seed: 3 });
+  const tl = buildDayReplay(runRecap(logSample(sim.fixes), "after"));
+  assert.ok(tl, "replay built");
+  for (let i = 1; i < tl.steps.length; i++) {
+    const s = tl.steps[i];
+    if (s.kind !== "glide") continue;
+    const d = Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y);
+    assert.ok(d <= 150, "replay jump of " + Math.round(d) + " px on the official plan");
+  }
+  for (const v of tl.visits) {
+    if (v.visit.kind === "piste") assert.ok(v.toFraction >= v.fromFraction, v.visit.name + " downhill");
+  }
+  const vallon = tl.visits.filter((v) => v.visit.name === "Vallon");
+  const last = vallon[vallon.length - 1];
+  assert.ok(last.fromFraction > 0.5, "second Vallon pass starts mid-way, not at the top: " + last.fromFraction);
+});

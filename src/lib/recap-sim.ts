@@ -195,7 +195,7 @@ export function runRecap(fixes: SimFix[], mode: Mode): OutingDay {
   let j: OutingJournal = emptyJournal();
   j = startOrResume(j, fixes[0].t - 1000);
   let probe = null;
-  let st: CleanState = emptyCleanState();
+  const st: CleanState = emptyCleanState();
   const all = toFixes(fixes);
   if (mode === "before") {
     for (const fix of all) {
