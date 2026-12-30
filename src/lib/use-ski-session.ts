@@ -369,12 +369,22 @@ export function useSkiSession(options: {
       const elapsed = Date.now() - lastStartRef.current;
       timer = window.setTimeout(tick, Math.max(250, delay - elapsed));
     };
+    const clearTimers = () => {
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (pushTimerRef.current != null) {
+        window.clearTimeout(pushTimerRef.current);
+        pushTimerRef.current = null;
+      }
+    };
     const tick = () => {
       timer = null;
       if (stopped) return;
       if (!pageIsActive()) {
         gate().suspend();
-        timer = window.setTimeout(tick, 5000);
+        clearTimers();
         return;
       }
       gate().resume();
@@ -384,7 +394,7 @@ export function useSkiSession(options: {
 
     setSyncStatus("syncing");
     if (pageIsActive()) void syncNow().then(schedule);
-    else tick();
+    else gate().suspend();
 
     const onVis = () => {
       if (pageIsActive()) {
@@ -392,6 +402,7 @@ export function useSkiSession(options: {
         void syncNow().then(schedule);
       } else {
         gate().suspend();
+        clearTimers();
       }
     };
     document.addEventListener("visibilitychange", onVis);
