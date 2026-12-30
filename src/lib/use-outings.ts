@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fixLogSourceOf, replayFixLog, type FixLogSource } from "@/lib/fix-log";
+import { preserveNativeFixes } from "@/lib/trace-store";
 import { getIsolaNative } from "@/lib/native-bridge";
 import {
   deleteDay,
@@ -39,6 +40,7 @@ export function useOutings() {
   const logRef = useRef<FixLogSource | null>(null);
   const replayPrevRef = useRef<OutingFix | null>(null);
   const ackedRef = useRef(0);
+  const preserveChain = useRef(Promise.resolve());
   const [now, setNow] = useState(() => Date.now());
 
   const flush = useCallback(() => {
@@ -47,13 +49,21 @@ export function useOutings() {
     dirtyRef.current = false;
     lastSaveRef.current = Date.now();
     const seq = ref.current.fixLog?.seq ?? 0;
-    if (saved && logRef.current && seq > 0 && seq !== ackedRef.current) {
+    const source = logRef.current;
+    if (saved && source && seq > 0 && seq !== ackedRef.current) {
       ackedRef.current = seq;
-      try {
-        logRef.current.ack(seq);
-      } catch {
-        // The cursor in the journal still prevents counting twice.
-      }
+      const ack = () => {
+        try {
+          source.ack(seq);
+        } catch {
+          // The cursor in the journal still prevents counting twice.
+        }
+      };
+      // Keep a copy of the raw fixes before the Android log deletes them.
+      preserveChain.current = preserveChain.current
+        .then(() => preserveNativeFixes(source))
+        .catch(() => 0)
+        .then(ack);
     }
   }, []);
 
