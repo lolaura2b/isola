@@ -85,6 +85,25 @@ export type OutingFix = {
   match: Match | null;
   /** Rebuilt point inside a GPS gap: never sets the top speed. */
   synthetic?: boolean;
+  /** Cleaned fix (smoothed, stop-aware). Never stored. */
+  clean?: CleanFix;
+};
+
+export type CleanFix = {
+  /** Smoothed position, projected metres. */
+  x: number;
+  y: number;
+  /** Smoothed position a few seconds earlier. */
+  refX: number;
+  refY: number;
+  refT: number;
+  stopped: boolean;
+  /** Speed from smoothed positions (m/s), null if unknown. */
+  v: number | null;
+  /** Robust speed candidate for the top speed (m/s), null if unknown. */
+  topV: number | null;
+  /** Speed reported by the phone (m/s). */
+  gpsV: number;
 };
 
 export type AutoStartProbe = { day: string; movedM: number; last: Anchor | null };
@@ -270,15 +289,21 @@ function sameFeature(a: { kind: string; name: string }, b: { kind: string; name:
 export function isConfirmedVisit(v: OutingVisit): boolean {
   const seg = segmentById(v.segId);
   const min = seg ? Math.min(120, Math.max(40, seg.lengthM * 0.3)) : 80;
-  return v.distanceM >= min;
+  if (v.distanceM < min) return false;
+  // A piste brushed for a few seconds is not a visit.
+  if (v.kind === "piste" && v.endedAt - v.startedAt < 8_000 && v.distanceM < 150) return false;
+  return true;
 }
 
 const MERGE_GAP_MS = 90_000;
+/** Same piste seen again within this delay, with no other piste or lift between: same visit. */
+const SAME_PISTE_MERGE_MS = 6 * 60_000;
 
 function trackVisit(d: OutingDay, m: Match | null, now: number, moved: number): OutingDay {
   if (!isNamedFeature(m)) return d;
   const last = d.visits[d.visits.length - 1];
-  if (last && sameFeature(last, m) && now - last.endedAt <= MERGE_GAP_MS) {
+  const mergeMs = last && last.kind === "piste" ? SAME_PISTE_MERGE_MS : MERGE_GAP_MS;
+  if (last && sameFeature(last, m) && now - last.endedAt <= mergeMs) {
     const visits = d.visits.slice();
     visits[visits.length - 1] = { ...last, endedAt: now, distanceM: last.distanceM + moved };
     return { ...d, visits, candidate: null, challenger: null };
@@ -515,8 +540,165 @@ function bridgeGap(d: OutingDay, prev: Anchor, fix: OutingFix): OutingDay | null
   return recordOnDay(cur, { ...fix, synthetic: true, speedMps: speed });
 }
 
+function matchFromSegId(segId: string | null | undefined): Match | null {
+  if (!segId) return null;
+  const seg = segmentById(segId);
+  if (!seg) return null;
+  return {
+    segId: seg.id,
+    name: seg.name,
+    kind: seg.kind,
+    difficulty: seg.difficulty,
+    aerialway: seg.aerialway,
+    distanceM: 0,
+    near: false,
+  };
+}
+
+/**
+ * A top-speed candidate must be backed by the phone's own speed reading:
+ * a GPS position jump can raise the position speed, not the Doppler speed.
+ */
+function supportedTop(topV: number, gpsSpeed: number): number {
+  if (!Number.isFinite(gpsSpeed) || gpsSpeed <= 0) return topV;
+  return Math.min(topV, Math.max(gpsSpeed, topV - 1.5));
+}
+
+function recordClean(d: OutingDay, fix: OutingFix, c: CleanFix): OutingDay {
+  const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now, segId: fix.match?.segId ?? null };
+  const prev = d.anchor;
+  if (prev && fix.now > prev.ts) {
+    const gap = fix.now - prev.ts;
+    if (gap > MAX_GAP_MS || (gap >= 15_000 && haversine(prev.lon, prev.lat, fix.lon, fix.lat) > 120)) {
+      const bridged = bridgeGap(d, prev, fix);
+      if (bridged) {
+        const top =
+          fix.match?.kind === "piste" && c.topV != null
+            ? Math.max(bridged.maxMps, supportedTop(c.topV, c.gpsV))
+            : bridged.maxMps;
+        return { ...bridged, maxMps: top };
+      }
+    }
+  }
+  if (!prev || fix.now - prev.ts > MAX_GAP_MS || fix.now < prev.ts) {
+    return {
+      ...d,
+      anchor: here,
+      eleRef: null,
+      lastSeenAt: fix.now,
+      trace: pushTrace(d.trace, fix.lon, fix.lat, true),
+    };
+  }
+  const dtMs = fix.now - prev.ts;
+  if (dtMs < 700) return d;
+  const pPrev = project(prev.lon, prev.lat);
+  const hop = Math.hypot(c.x - pPrev.x, c.y - pPrev.y);
+  if (hop / (dtMs / 1000) > 36.1) return { ...d, anchor: here, eleRef: null };
+
+  const kind = fix.match?.kind;
+  const isLift = kind === "lift";
+  const isPiste = kind === "piste";
+  const step = cleanStep(matchFromSegId(prev.segId), fix.match, {
+    ...c,
+    refX: pPrev.x,
+    refY: pPrev.y,
+  });
+  // Movement is judged over a few seconds, so GPS noise does not look like skiing.
+  const baseS = Math.max(0.7, (fix.now - c.refT) / 1000);
+  const baseD = Math.hypot(c.x - c.refX, c.y - c.refY);
+  const noise = Math.max(3, Math.min(12, (fix.accuracy ?? 10) * 0.45));
+  const moving = !c.stopped && baseD >= noise && baseD / baseS >= 0.7;
+  const moved = moving && step.moved > 0.3 ? step.moved : 0;
+
+  let next: OutingDay = {
+    ...d,
+    anchor: here,
+    lastSeenAt: fix.now,
+    distanceM: d.distanceM + (isLift ? 0 : moved),
+    movingMs: d.movingMs + (!isLift && moving ? dtMs : 0),
+    liftMs: d.liftMs + (isLift && !c.stopped ? dtMs : 0),
+    maxMps:
+      isPiste && moving && c.topV != null
+        ? Math.max(d.maxMps, Math.min(supportedTop(c.topV, c.gpsV), 36.1))
+        : d.maxMps,
+    trace: moved > 0 ? pushTrace(d.trace, fix.lon, fix.lat, false) : d.trace,
+  };
+
+  const domainEle = fix.match ? segmentElevationAt(fix.match.segId, fix.lon, fix.lat) : null;
+  const gpsEle = fix.ele != null && Number.isFinite(fix.ele) ? fix.ele : null;
+  const ele = domainEle ?? gpsEle;
+  const src = (domainEle != null ? "map" : "gps") + (isLift ? "-lift" : "-ski");
+  if (ele != null) {
+    const ref = d.eleRef;
+    if (!ref || ref.src !== src) {
+      next.eleRef = { ele, src };
+    } else {
+      const delta = ele - ref.ele;
+      if (Math.abs(delta) >= ELE_STEP_M) {
+        if (isLift && delta > 0) next.upM += delta;
+        if (!isLift && delta < 0) next.downM += -delta;
+        next.eleRef = { ele, src };
+      }
+    }
+  }
+  next = trackVisit(next, fix.match, fix.now, moved);
+  return next;
+}
+
+/** Along-track progress (m) of a projected point on a segment, and its distance to it. */
+function progressOnSegment(segId: string, x: number, y: number): { along: number; dist: number } | null {
+  const seg = segmentById(segId);
+  if (!seg || seg.coords.length < 2) return null;
+  const pts = segPoints(seg);
+  let along = 0;
+  let best = { along: 0, dist: Infinity };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    const t = len > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (len * len))) : 0;
+    const dist = Math.hypot(a.x + dx * t - x, a.y + dy * t - y);
+    if (dist < best.dist) best = { dist, along: along + len * t };
+    along += len;
+  }
+  return best;
+}
+
+const PISTE_SNAP_M = 30;
+
+/**
+ * Distance skied between two cleaned positions: progress along the piste when
+ * both ends are on the same piste, otherwise the smoothed straight hop.
+ */
+function cleanStep(
+  prevMatch: Match | null,
+  match: Match | null,
+  c: CleanFix,
+): { moved: number; hop: number } {
+  const hop = Math.hypot(c.x - c.refX, c.y - c.refY);
+  if (
+    prevMatch &&
+    match &&
+    prevMatch.kind === "piste" &&
+    match.kind === "piste" &&
+    prevMatch.name === match.name
+  ) {
+    const a = progressOnSegment(prevMatch.segId, c.refX, c.refY);
+    const b = progressOnSegment(match.segId, c.x, c.y);
+    if (a && b && a.dist <= PISTE_SNAP_M && b.dist <= PISTE_SNAP_M) {
+      const delta = Math.abs(b.along - a.along);
+      // A jump to another part of the piste is not trusted.
+      if (delta <= hop * 1.6 + 15) return { moved: delta, hop };
+    }
+  }
+  return { moved: hop, hop };
+}
+
 export function recordOnDay(d: OutingDay, fix: OutingFix): OutingDay {
   if (d.status !== "running") return d;
+  if (fix.clean && !fix.synthetic) return recordClean(d, fix, fix.clean);
   const acc = fix.accuracy;
   if (acc != null && Number.isFinite(acc) && acc > 25) return d;
   const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now, segId: fix.match?.segId ?? null };

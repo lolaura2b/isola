@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fixLogSourceOf, replayFixLog, type FixLogSource } from "@/lib/fix-log";
+import { cleanAndRecord, emptyCleanState, flushClean, type CleanState } from "@/lib/outing-clean";
 import { getIsolaNative } from "@/lib/native-bridge";
 import {
   deleteDay,
@@ -7,7 +8,6 @@ import {
   finishOuting,
   loadJournal,
   pauseOuting,
-  recordFix,
   rollover,
   saveJournal,
   startOrResume,
@@ -39,6 +39,7 @@ export function useOutings() {
   const logRef = useRef<FixLogSource | null>(null);
   const replayPrevRef = useRef<OutingFix | null>(null);
   const ackedRef = useRef(0);
+  const cleanRef = useRef<CleanState>(emptyCleanState());
   const [now, setNow] = useState(() => Date.now());
 
   const flush = useCallback(() => {
@@ -96,6 +97,11 @@ export function useOutings() {
     commit(rollover(ref.current, Date.now()), true);
     const onHide = () => {
       drain();
+      if (!logRef.current) {
+        const res = flushClean(ref.current, cleanRef.current);
+        cleanRef.current = res.state;
+        commit(res.journal, true);
+      }
       flush();
     };
     const tick = () => {
@@ -126,8 +132,9 @@ export function useOutings() {
         return;
       }
       const before = ref.current;
-      const res = recordFix(before, fix, probeRef.current);
-      probeRef.current = res.probe;
+      const res = cleanAndRecord(before, { ...cleanRef.current, probe: probeRef.current }, fix);
+      cleanRef.current = res.state;
+      probeRef.current = res.state.probe;
       const created = !todayOf(before, fix.now) && Boolean(todayOf(res.journal, fix.now));
       commit(res.journal, created);
     },
@@ -141,6 +148,9 @@ export function useOutings() {
       setNow(t);
       probeRef.current = null;
       replayPrevRef.current = null;
+      const flushed = flushClean(ref.current, cleanRef.current);
+      cleanRef.current = flushed.state;
+      ref.current = flushed.journal;
       commit(fn(ref.current, t), true);
     },
     [commit, drain],

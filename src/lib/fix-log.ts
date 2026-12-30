@@ -2,9 +2,9 @@ import { sanitizeGpsSpeed } from "./friend-status.ts";
 import { haversine } from "./geo.ts";
 import type { IsolaNativeApi } from "./native-bridge.ts";
 import { matchHere, type Match } from "./network.ts";
+import { cleanAndRecord, emptyCleanState, flushClean, type CleanState } from "./outing-clean.ts";
 import {
   dayKeyOf,
-  recordFix,
   todayOf,
   type AutoStartProbe,
   type OutingFix,
@@ -64,6 +64,8 @@ export function parseFixLog(raw: string): { id: string; fixes: LoggedFix[] } | n
 export type ReplayState = {
   probe: AutoStartProbe | null;
   prev: OutingFix | null;
+  /** GPS cleaning state (in memory only). */
+  clean?: CleanState;
 };
 
 function toOutingFix(f: LoggedFix, prev: OutingFix | null): OutingFix {
@@ -109,6 +111,8 @@ export function replayFixLog(
   let j = journal;
   let { probe, prev } = state;
   let count = 0;
+  let clean: CleanState = state.clean ?? { ...emptyCleanState(), probe };
+  let cleanSeen = false;
   let cursor = j.fixLog ?? null;
   let firstAttach = !cursor;
   const latestDay = Object.keys(j.days).sort().pop() ?? "";
@@ -144,12 +148,23 @@ export function replayFixLog(
       } else if (j.suppressedDay === day) continue;
       const fix = toOutingFix(f, prev);
       prev = fix;
-      const res = recordFix(j, fix, probe);
+      clean = clean.probe === probe || cleanSeen ? clean : { ...clean, probe };
+      cleanSeen = true;
+      const res = cleanAndRecord(j, clean, fix);
+      clean = res.state;
       j = res.journal;
-      probe = res.probe;
+      probe = clean.probe;
       count++;
     }
     j = { ...j, fixLog: cursor };
   }
-  return { journal: j, state: { probe, prev }, count };
+  // Nothing new for a while: count the last fixes still waiting for neighbours.
+  const lastRaw = clean.filter?.lastT ?? 0;
+  if (count > 0 && lastRaw && now - lastRaw > 8_000) {
+    const res = flushClean(j, clean);
+    j = res.journal;
+    clean = res.state;
+    probe = clean.probe;
+  }
+  return { journal: j, state: { probe, prev, clean }, count };
 }
