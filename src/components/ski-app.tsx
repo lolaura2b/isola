@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   ChevronRight,
   Compass,
-  Map as MapIcon,
   Mountain,
   Navigation,
-  Radio,
   Route,
   Search,
-  Users,
   Utensils,
   X,
   Trash2,
@@ -17,6 +13,7 @@ import {
 } from "lucide-react";
 import { DetailSheet } from "@/components/detail-sheet";
 import { FriendActionSheet } from "@/components/friend-action-sheet";
+import FriendlyBottomNav from "@/components/friendly-bottom-nav";
 import { SelfActionSheet } from "@/components/self-action-sheet";
 import { FriendsSheet } from "@/components/friends-sheet";
 import { GlacierLogo } from "@/components/glacier-logo";
@@ -498,8 +495,9 @@ export function SkiApp() {
       setSearchFocused(false);
       setSheet({ kind: "detail", item });
       const vh = typeof window !== "undefined" ? window.innerHeight : 780;
-      // Reserve bottom space for the compact ~37dvh sheet + 66px nav bar so the highlighted piste sits centered above it
-      const bottomPad = Math.round(vh * 0.37) + 66;
+      // Reserve bottom space for the compact ~37dvh sheet + bottom navigation so the highlighted piste sits centered above it
+      const navHeight = document.querySelector<HTMLElement>(".fn-nav")?.offsetHeight || 84;
+      const bottomPad = Math.round(vh * 0.37) + navHeight;
       triggerFocus({
         bounds: boundsOfCatalogItem(item),
         bottomPad,
@@ -828,7 +826,7 @@ export function SkiApp() {
   };
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900">
+    <div data-friendly-nav="" className="relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900">
       {/* Full-bleed Interactive Alpine Ski Map */}
       <PisteMap
         meFix={meFix}
@@ -1163,7 +1161,7 @@ export function SkiApp() {
       </div>
 
       {/* Bottom Sheets Container */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-[66px] z-30 flex justify-center">
+      <div className="fn-sheets pointer-events-none absolute inset-x-0 bottom-[66px] z-30 flex justify-center">
         {sheet?.kind === "detail" && (
           <DetailSheet
             item={sheet.item}
@@ -1264,7 +1262,7 @@ export function SkiApp() {
         {sheet?.kind === "domain" && (
           <div
             style={domainSheetDrag.dragStyle}
-            className="pointer-events-auto mx-auto flex max-h-[80dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
+            className="pointer-events-auto mx-auto flex max-h-[min(80dvh,calc(100dvh_-_var(--fn-space,_84px)_-_8px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
           >
             <div
               {...domainSheetDrag.dragHandlers}
@@ -1566,7 +1564,7 @@ export function SkiApp() {
         {sheet?.kind === "outing" && (
           <div
             style={outingSheetDrag.dragStyle}
-            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh-150px)]" : "max-h-[calc(100dvh-170px)]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
+            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh_-_84px_-_var(--fn-space,_84px))]" : "max-h-[calc(100dvh_-_104px_-_var(--fn-space,_84px))]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
           >
             <div
               {...outingSheetDrag.dragHandlers}
@@ -1635,89 +1633,33 @@ export function SkiApp() {
         }}
       />
 
-      <nav className="absolute inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,29,42,0.06)] backdrop-blur-md">
-        <div className="mx-auto grid h-[64px] max-w-lg grid-cols-4 px-2">
-          <NavTab
-            active={sheet === null}
-            icon={<MapIcon className="size-5" />}
-            label="Carte"
-            onClick={() => setSheet(null)}
-          />
-          <NavTab
-            active={sheet?.kind === "domain" || sheet?.kind === "detail"}
-            icon={<Compass className="size-5" />}
-            label="Domaine"
-            onClick={() =>
-              setSheet((cur) => (cur?.kind === "domain" ? null : { kind: "domain" }))
-            }
-          />
-          <NavTab
-            active={sheet?.kind === "friends"}
-            icon={
-              session.creds ? (
-                <Radio className="size-5 text-emerald-600" />
-              ) : (
-                <Users className="size-5" />
-              )
-            }
-            label={session.creds ? `Amis (${session.members.length})` : "Amis"}
-            badge={session.totalUnreadChat > 0 ? session.totalUnreadChat : undefined}
-            onClick={() =>
-              setSheet((cur) => (cur?.kind === "friends" ? null : { kind: "friends" }))
-            }
-          />
-          <NavTab
-            active={sheet?.kind === "outing"}
-            icon={
-              <Activity className={`size-5 ${outingActive ? "text-red-600" : ""}`} />
-            }
-            label="Sortie"
-            dot={outingActive}
-            onClick={() =>
-              setSheet((cur) => (cur?.kind === "outing" ? null : { kind: "outing" }))
-            }
-          />
-        </div>
-      </nav>
+      <FriendlyBottomNav
+        active={
+          sheet === null
+            ? "carte"
+            : sheet.kind === "domain" || sheet.kind === "detail"
+              ? "domaine"
+              : sheet.kind === "friends"
+                ? "amis"
+                : sheet.kind === "outing"
+                  ? "sortie"
+                  : null
+        }
+        onSelect={(key) =>
+          setSheet((cur) => {
+            if (key === "carte") return null;
+            const kind =
+              key === "domaine" ? "domain" : key === "amis" ? "friends" : "outing";
+            return cur?.kind === kind ? null : { kind };
+          })
+        }
+        inSession={Boolean(session.creds)}
+        members={session.members}
+        meId={session.creds?.memberId}
+        selfAvatar={savedAvatar}
+        unread={session.totalUnreadChat}
+        recording={outingActive}
+      />
     </div>
-  );
-}
-
-function NavTab({
-  active,
-  icon,
-  label,
-  badge,
-  dot,
-  onClick,
-}: {
-  active: boolean;
-  icon: React.ReactNode;
-  label: string;
-  badge?: number;
-  dot?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`relative flex flex-col items-center justify-center gap-0.5 rounded-2xl transition active:scale-95 ${
-        active ? "text-[#0ea5e9]" : "text-slate-500"
-      }`}
-    >
-      <div className="relative">
-        {icon}
-        {badge != null && badge > 0 && (
-          <span className="absolute -top-1.5 -right-2.5 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-            {badge > 9 ? "9+" : badge}
-          </span>
-        )}
-        {dot && (
-          <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-red-600" />
-        )}
-      </div>
-      <span className="text-[11px] font-semibold">{label}</span>
-    </button>
   );
 }

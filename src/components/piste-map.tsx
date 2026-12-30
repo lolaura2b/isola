@@ -869,7 +869,7 @@ export function PisteMap({
       y: size.h / 2 - (y - view.cy) * view.scale,
     });
     const tryPlace = (sx: number, sy: number, w: number, h: number) => {
-      if (sx < -40 || sx > size.w + 40 || sy < 50 || sy > size.h - 70) return false;
+      if (sx < -40 || sx > size.w + 40 || sy < 50 || sy > size.h - 88) return false;
       for (const box of occupied) {
         if (Math.abs(box.x - sx) < (box.w + w) * 0.52 && Math.abs(box.y - sy) < (box.h + h) * 0.55) {
           return false;
@@ -1001,7 +1001,7 @@ export function PisteMap({
           left: 8,
           top: 122,
           right: size.w - 8,
-          bottom: size.h - (hasSelection ? Math.min(260, size.h * 0.3) : 90),
+          bottom: size.h - (hasSelection ? Math.min(260, size.h * 0.3) : 108),
         },
         boxes,
         arrows: directionArrows.map((a) => svgToScreen(a.x, a.y)),
@@ -2108,7 +2108,7 @@ export function PisteMap({
       </svg>
 
       {/* Right-side Glove-Friendly Floating Map Controls */}
-      <div className="absolute right-3 bottom-24 z-10 flex flex-col gap-2">
+      <div className="fn-map-right absolute right-3 bottom-24 z-10 flex flex-col gap-2">
         <button
           type="button"
           onClick={cycleBase}
@@ -2175,7 +2175,7 @@ export function PisteMap({
       </div>
 
       {/* 1-Tap Mode Toggle: Carte GPS <-> Plan Officiel */}
-      <div className="absolute bottom-[98px] left-3 z-10 flex flex-col items-start gap-1.5">
+      <div className="fn-map-mode absolute bottom-[98px] left-3 z-10 flex flex-col items-start gap-1.5">
         {isOfficial && (routePath || selectedSegIds.length > 0 || selectedPoiId) && (
           <button
             type="button"
@@ -2222,7 +2222,7 @@ export function PisteMap({
 
       {/* Attribution */}
       <p
-        className={`pointer-events-none absolute bottom-[74px] left-3 z-10 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium backdrop-blur-sm ${
+        className={`fn-map-attribution pointer-events-none absolute bottom-[74px] left-3 z-10 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium backdrop-blur-sm ${
           isOfficial ? "bg-[#0b1f3a]/80 text-white/90" : "bg-white/75 text-slate-700"
         }`}
       >
