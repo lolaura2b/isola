@@ -572,6 +572,39 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Android 1.6+: opens the Android share sheet with a file. Content is base64. */
+        @JavascriptInterface
+        fun shareFile(fileName: String?, mime: String?, base64: String?): Boolean {
+            return try {
+                if (base64.isNullOrEmpty() || base64.length > 20_000_000) return false
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                if (bytes.isEmpty()) return false
+                val dir = File(cacheDir, "shared").apply { mkdirs() }
+                dir.listFiles()?.forEach { it.delete() }
+                val safe = (fileName ?: "").replace(Regex("[^A-Za-z0-9._-]"), "").take(80)
+                val name = if (safe.length > 2) safe else "isola-trace.json"
+                val file = File(dir, name)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+                val type = mime?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) } ?: "application/octet-stream"
+                runOnUiThread {
+                    try {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            this.type = type
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, name)
+                            clipData = ClipData.newRawUri(name, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(intent, "Partager"))
+                    } catch (_: Exception) {}
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         @JavascriptInterface
         fun share(title: String, text: String, url: String) {
             runOnUiThread {
