@@ -115,7 +115,7 @@ type Sheet =
   | { kind: "friends" }
   | { kind: "outing" }
   | { kind: "detail"; item: CatalogItem }
-  | { kind: "friend"; memberId: string }
+  | { kind: "friend"; memberId: string; seq: number }
   | { kind: "self" };
 
 type LiveFix = MapFix & { ts: number; speed: number; ele: number | null; segId?: string };
@@ -141,6 +141,8 @@ export function SkiApp() {
   const domainListRef = useRef<HTMLDivElement>(null);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const focusSeq = useRef(0);
+  const friendOpenSeq = useRef(0);
+  const [friendChatOpen, setFriendChatOpen] = useState(false);
 
   // GPS & Map Follow state
   const [gpsEnabled, setGpsEnabled] = useState(false);
@@ -530,14 +532,21 @@ export function SkiApp() {
   const openFriendSheet = useCallback(
     (member: SessionMember) => {
       setSearchFocused(false);
-      setSheet({ kind: "friend", memberId: member.id });
-      if (member.lon != null && member.lat != null) {
-        const vh = typeof window !== "undefined" ? window.innerHeight : 780;
-        triggerFocus({
-          point: { lon: member.lon, lat: member.lat, minZoom: 2.8 },
-          bottomPad: Math.round(vh * 0.36) + 66,
-        });
-      }
+      friendOpenSeq.current += 1;
+      setFriendChatOpen(false);
+      setSheet({ kind: "friend", memberId: member.id, seq: friendOpenSeq.current });
+    },
+    [],
+  );
+
+  // The friend sheet measures its compact height, then centers the map above it.
+  const focusFriendAboveSheet = useCallback(
+    (member: SessionMember, bottomPad: number) => {
+      if (member.lon == null || member.lat == null) return;
+      triggerFocus({
+        point: { lon: member.lon, lat: member.lat, minZoom: 3.2 },
+        bottomPad,
+      });
     },
     [triggerFocus],
   );
@@ -581,8 +590,8 @@ export function SkiApp() {
 
   const { setOpenDmFriendId } = session;
   useEffect(() => {
-    setOpenDmFriendId(sheet?.kind === "friend" ? sheet.memberId : null);
-  }, [sheet, setOpenDmFriendId]);
+    setOpenDmFriendId(sheet?.kind === "friend" && friendChatOpen ? sheet.memberId : null);
+  }, [sheet, friendChatOpen, setOpenDmFriendId]);
 
   const handleSendPrivateMessage = useCallback(
     async (friend: SessionMember, message: string, pinOnMap: boolean) => {
@@ -1196,6 +1205,7 @@ export function SkiApp() {
             : [];
           return (
             <FriendActionSheet
+              key={sheet.seq}
               friend={friend}
               meId={meId}
               displayName={resolvedName}
@@ -1204,13 +1214,15 @@ export function SkiApp() {
               gpsActive={gpsEnabled && Boolean(meFix)}
               skierLevel={skierLevel}
               privateMessages={privateMessages}
+              unreadCount={session.unreadByFriend[friend.id] ?? 0}
+              onChatOpenChange={setFriendChatOpen}
               onChangeLevel={setSkierLevel}
               onRouteToFriend={handleRouteToFriend}
               onProposeMeetup={handleProposeMeetup}
               onSendPrivateMessage={handleSendPrivateMessage}
               onGoToRdv={handleGoToRdv}
               onRenameLocal={handleRenameLocal}
-              onLocateFriend={locateMember}
+              onLocateFriend={focusFriendAboveSheet}
               onInspectFeature={selectCatalogItem}
               closedSegmentIds={closedSegmentIds}
               onClose={() => setSheet(null)}

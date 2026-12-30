@@ -17,6 +17,7 @@ export function useSheetDrag({
   isExpanded = false,
   dismissThreshold = 60,
   expandThreshold = 36,
+  snapResize = false,
 }: {
   onDismiss?: () => void;
   onExpand?: () => void;
@@ -25,6 +26,11 @@ export function useSheetDrag({
   isExpanded?: boolean;
   dismissThreshold?: number;
   expandThreshold?: number;
+  /**
+   * Peek/expanded sheets that follow the finger by resizing: `dragY` is the raw
+   * offset, and pulling an expanded sheet down always returns to the peek state.
+   */
+  snapResize?: boolean;
 }) {
   const [dragY, setDragY] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -51,7 +57,9 @@ export function useSheetDrag({
       if (startYRef.current === null) return;
       const dy = e.clientY - startYRef.current;
       if (Math.abs(dy) > 6) didDragRef.current = true;
-      if (dy < 0) {
+      if (snapResize) {
+        setDragY(Math.round(dy));
+      } else if (dy < 0) {
         // Pulling upward: more travel when expandable, gentle rubber band otherwise
         const factor = onExpand && !isExpanded ? 0.55 : 0.16;
         setDragY(Math.max(-140, Math.round(dy * factor)));
@@ -60,7 +68,7 @@ export function useSheetDrag({
         setDragY(Math.min(320, Math.round(dy * 0.92)));
       }
     },
-    [onExpand, isExpanded],
+    [onExpand, isExpanded, snapResize],
   );
 
   const finishDrag = useCallback(
@@ -83,7 +91,10 @@ export function useSheetDrag({
       const fastDown = velocity > 0.45 && dy > 24;
       const fastUp = velocity < -0.45 && dy < -24;
 
-      if (dy < -expandThreshold || fastUp) {
+      if (snapResize && isExpanded) {
+        if (dy > expandThreshold || fastDown) onCollapse?.();
+        else if (!didDragRef.current) onTapHandle?.();
+      } else if (dy < -expandThreshold || fastUp) {
         onExpand?.();
       } else if (dy > dismissThreshold || fastDown) {
         if (isExpanded && onCollapse && dy < dismissThreshold * 2.4 && velocity < 1.1) {
@@ -95,7 +106,28 @@ export function useSheetDrag({
         onTapHandle?.();
       }
     },
-    [dismissThreshold, expandThreshold, isExpanded, onCollapse, onDismiss, onExpand, onTapHandle],
+    [dismissThreshold, expandThreshold, isExpanded, onCollapse, onDismiss, onExpand, onTapHandle, snapResize],
+  );
+
+  const finishSurfaceDrag = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (startYRef.current === null) return;
+      if (!didDragRef.current) {
+        startYRef.current = null;
+        setDragging(false);
+        setDragY(0);
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      finishDrag(e);
+    },
+    [finishDrag],
   );
 
   return {
@@ -110,6 +142,14 @@ export function useSheetDrag({
       onPointerMove,
       onPointerUp: finishDrag,
       onPointerCancel: finishDrag,
+      style: { touchAction: "none" } as React.CSSProperties,
+    },
+    /** Same drag gestures on a larger surface, without toggling on a plain tap. */
+    surfaceDragHandlers: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: finishSurfaceDrag,
+      onPointerCancel: finishSurfaceDrag,
       style: { touchAction: "none" } as React.CSSProperties,
     },
   };
