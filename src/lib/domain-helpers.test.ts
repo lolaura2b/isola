@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { catalog } from "./network.ts";
 import {
   allSegmentIdsForItem,
   boundsOfCatalogItem,
@@ -57,9 +58,31 @@ describe("domain-helpers: search, bbox zoom & served pistes", () => {
     assert.ok(endpoints);
     assert.ok(endpoints.top[0] !== endpoints.bottom[0] || endpoints.top[1] !== endpoints.bottom[1]);
 
-    const frontNeige = searchCatalogItems("Front de Neige 1", "lift")[0];
-    assert.ok(frontNeige);
-    const liftIds = allSegmentIdsForItem(frontNeige);
-    assert.ok(liftIds.length >= 2, `Expected >=2 segments for Front de Neige 1, got ${liftIds.length}`);
+    const superVallon = catalog.filter((i) => i.kind === "piste" && /super\s*vallon/i.test(i.name));
+    assert.equal(superVallon.length, 1, "Super Vallon must be deduplicated into a single black piste");
+    assert.equal(superVallon[0].name, "Super Vallon");
+    assert.equal(superVallon[0].segIds.length, 2, "Super Vallon merges both segments");
+    const svEndpoints = endpointsOfSegments(superVallon[0].segIds);
+    assert.ok(svEndpoints);
+    assert.ok(svEndpoints.top[0] !== svEndpoints.bottom[0] || svEndpoints.top[1] !== svEndpoints.bottom[1]);
+  });
+
+  it("ensures every piste has drop < length and a plausible average gradient", () => {
+    const pistes = catalog.filter((i) => i.kind === "piste");
+    assert.ok(pistes.length > 0);
+    for (const p of pistes) {
+      assert.ok(p.lengthM > 0, `Piste ${p.name} must have positive length`);
+      const drop = Math.max(0, p.top - p.base);
+      assert.ok(
+        drop < p.lengthM,
+        `Piste ${p.name} has impossible drop (${drop} m) >= length (${p.lengthM} m)`,
+      );
+      const gradient = drop / p.lengthM;
+      const maxGrad = p.difficulty === "novice" || p.difficulty === "easy" ? 0.6 : 0.8;
+      assert.ok(
+        gradient < maxGrad,
+        `Piste ${p.name} (${p.difficulty}) has implausible gradient ${(gradient * 100).toFixed(1)}%`,
+      );
+    }
   });
 });

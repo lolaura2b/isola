@@ -206,7 +206,7 @@ export function DetailSheet({
               {snap !== "expanded" && (verticalM != null || lengthM != null) && (
                 <span className="shrink-0 text-xs font-semibold text-[#475b74]">
                   {[
-                    verticalM != null ? `${verticalM} m D+` : null,
+                    verticalM != null ? `${verticalM} m ${item.kind === "piste" ? "D−" : "D+"}` : null,
                     lengthM != null ? formatKm(lengthM) : null,
                   ]
                     .filter(Boolean)
@@ -336,7 +336,7 @@ export function DetailSheet({
                   <StatChip
                     icon={<Mountain className="size-3.5 text-[#0ea5e9]" />}
                     label="Altitudes"
-                    value={`${baseEle} → ${topEle} m`}
+                    value={item.kind === "piste" ? `${topEle} → ${baseEle} m` : `${baseEle} → ${topEle} m`}
                   />
                 ) : baseEle != null ? (
                   <StatChip

@@ -18,8 +18,6 @@ import { LiftIcon, RouteStepIcon } from "@/components/route-icons";
 import {
   arrivalOf,
   departureOf,
-  resort,
-  segmentById,
   type CatalogItem,
   type RouteLeg,
   type RoutePlan,
@@ -41,13 +39,9 @@ export type RouteEndpoint =
 
 export type AvoidedStep = { key: string; name: string; kind: "piste" | "lift" };
 
-const segById = new Map(resort.segments.map((s) => [s.id, s]));
-
-/** Vertical gain (+) for lifts / loss (−) for pistes, from the step segment elevations. */
+/** Vertical gain (+) for lifts / loss (−) for pistes, for the portion actually traversed. */
 function verticalOf(step: RouteStep): number | null {
-  const seg = segById.get(step.segId) ?? segmentById(step.segId);
-  if (!seg) return null;
-  const v = Math.round(Math.abs(seg.top - seg.base));
+  const v = Math.round(step.verticalM);
   return v >= 10 ? v : null;
 }
 
@@ -123,6 +117,10 @@ export function RoutePlannerCard({
     const st = stepStatus(s.segId);
     return st === "scheduled" || st === "delayed";
   });
+  const hasLiveBulletin = !!resortStatus && Object.keys(resortStatus.segments).length > 0;
+  const unknownSteps = hasLiveBulletin
+    ? legSteps.filter((s) => stepStatus(s.segId) === "unknown")
+    : [];
   const blockedByClosures = !!plan && !plan.ok && plan.blockedByClosures === true;
   const blockedByAvoided = !!plan && !plan.ok && plan.blockedByAvoided === true;
 
@@ -180,7 +178,9 @@ export function RoutePlannerCard({
             <Navigation className="size-3.5" />
           </span>
           <span className="truncate text-xs font-bold text-[#0b1f3a]">
-            {end ? `Itinéraire → ${end.label}` : "Calculer un itinéraire"}
+            {end
+              ? `Itinéraire → ${end.kind === "gps" && !gpsAvailable ? "Front de Neige" : end.label}`
+              : "Calculer un itinéraire"}
           </span>
         </div>
         <div className="flex items-center gap-1">
@@ -256,7 +256,13 @@ export function RoutePlannerCard({
                     end ? "text-[#0b1f3a]" : "text-[#94a3b8]"
                   }`}
                 >
-                  {end ? end.label : "Choisir un resto, une remontée ou piste…"}
+                  {end
+                    ? end.kind === "gps"
+                      ? gpsAvailable
+                        ? "Ma position GPS"
+                        : "Front de Neige (GPS inactif)"
+                      : end.label
+                    : "Choisir un resto, une remontée ou piste…"}
                 </span>
               </button>
             </div>
@@ -494,8 +500,12 @@ export function RoutePlannerCard({
                           </span>
                           <span className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate text-[13px] font-bold text-[#0b1f3a]">{step.name}</span>
-                            {resortStatus && st !== "unknown" && st !== "open" && (
-                              <StatusBadge status={st} size="sm" />
+                            {hasLiveBulletin && st !== "open" && (
+                              <StatusBadge
+                                status={st}
+                                size="sm"
+                                label={st === "unknown" ? "Statut inconnu" : undefined}
+                              />
                             )}
                           </span>
                           <span className="block text-[11px] font-semibold text-[#64748b]">
@@ -537,6 +547,16 @@ export function RoutePlannerCard({
               {cautionSteps.length > 0 && (
                 <p className="mt-1.5 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-2 py-1 text-[11px] font-semibold text-[#b45309]">
                   Attention : {[...new Set(cautionSteps.map((s) => `${s.name} (${STATUS_LABEL[stepStatus(s.segId)].toLowerCase()})`))].join(", ")}
+                </p>
+              )}
+              {unknownSteps.length > 0 && (
+                <p className="mt-1.5 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-2 py-1 text-[11px] font-semibold text-[#475b74]">
+                  {(() => {
+                    const names = [...new Set(unknownSteps.map((s) => s.name))];
+                    return names.length <= 3
+                      ? `Statut inconnu : ${names.join(", ")}`
+                      : `Statut inconnu sur ${names.length} étapes`;
+                  })()}
                 </p>
               )}
             </>

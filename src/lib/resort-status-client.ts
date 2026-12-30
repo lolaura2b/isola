@@ -39,10 +39,10 @@ export const RESORT_STATUS_REFRESH_MS = CLIENT_REFRESH_MS;
 export const RESUME_REFRESH_MS = 15 * 60 * 1000;
 
 export const STATUS_LABEL: Record<LiveStatusOrUnknown, string> = {
-  open: "Ouvert",
-  closed: "Fermé",
+  open: "Ouverte",
+  closed: "Fermée",
   scheduled: "Prévu",
-  delayed: "Retardé",
+  delayed: "Retardée",
   unknown: "Statut non communiqué",
 };
 
@@ -72,6 +72,18 @@ export function closedSegmentIdsOf(
   const out = new Set<string>();
   if (!segments) return out;
   for (const [id, s] of Object.entries(segments)) if (s.status === "closed") out.add(id);
+  return out;
+}
+
+export function unknownSegmentIdsOf(
+  segmentIds: readonly string[],
+  segments: Record<string, SegmentLiveStatus> | null | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  if (!segments || Object.keys(segments).length === 0) return out;
+  for (const id of segmentIds) {
+    if (!segments[id]) out.add(id);
+  }
   return out;
 }
 

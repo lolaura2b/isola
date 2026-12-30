@@ -370,7 +370,7 @@ export const LIFT_SPECS: Record<string, LiftSpec> = {
     verticalM: null,
     baseEleM: null,
     topEleM: null,
-    lengthM: null,
+    lengthM: 175,
     year: null,
     manufacturer: null,
     sector: "Front de Neige",

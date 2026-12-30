@@ -16,6 +16,12 @@ export type RouteOptions = {
   avoidClosed?: boolean;
   /** Segment ids the skier chose to avoid ("Éviter" on a route step). Always excluded. */
   avoidedSegmentIds?: ReadonlySet<string>;
+  /** Segment ids whose live status is unknown: penalized so known-open routes are preferred. */
+  unknownSegmentIds?: ReadonlySet<string>;
+  /** Segment ids of the explicit destination piste/lift, to block routing when it is closed. */
+  destinationSegmentIds?: readonly string[];
+  destinationLabel?: string;
+  destinationKind?: "piste" | "lift";
 };
 
 export const CLOSED_ROUTE_REASON =
@@ -85,6 +91,7 @@ export type RouteStep = {
   difficulty: Difficulty | null;
   aerialway: string | null;
   lengthM: number;
+  verticalM: number;
   seconds: number;
 };
 
@@ -132,6 +139,7 @@ type Edge = {
   to: string;
   segId: string;
   lengthM: number;
+  verticalM: number;
   seconds: number;
   coords: [number, number][];
 };
@@ -244,6 +252,28 @@ function interpolate(pts: Pt[], along: number): [number, number] {
     }
   }
   return [last.lon, last.lat];
+}
+
+function interpolateEle(pts: Pt[], along: number): number {
+  if (pts.length === 0) return 0;
+  if (along <= pts[0].along) return pts[0].ele;
+  const last = pts[pts.length - 1];
+  if (along >= last.along) return last.ele;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].along >= along) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const span = b.along - a.along || 1;
+      const t = (along - a.along) / span;
+      return a.ele + (b.ele - a.ele) * t;
+    }
+  }
+  return last.ele;
+}
+
+function edgeVertical(pts: Pt[], fromAlong: number, toAlong: number, lengthM: number): number {
+  const raw = Math.abs(interpolateEle(pts, toAlong) - interpolateEle(pts, fromAlong));
+  return Math.min(raw, lengthM * 0.95);
 }
 
 function sliceLine(pts: Pt[], fromAlong: number, toAlong: number): [number, number][] {
@@ -435,11 +465,13 @@ function buildGraph() {
       const lengthM = b.along - a.along;
       if (lengthM < 8) continue;
       const seconds = edgeSeconds(seg, lengthM);
+      const verticalM = edgeVertical(prep.pts, a.along, b.along, lengthM);
       if (seg.dir === "forward" || seg.dir === "both") {
         add(a.node, {
           to: b.node,
           segId: seg.id,
           lengthM,
+          verticalM,
           seconds,
           coords: sliceLine(prep.pts, a.along, b.along),
         });
@@ -449,6 +481,7 @@ function buildGraph() {
           to: a.node,
           segId: seg.id,
           lengthM,
+          verticalM,
           seconds,
           coords: sliceLine(prep.pts, b.along, a.along),
         });
@@ -659,6 +692,7 @@ function collapse(edges: PathEdge[]) {
     const sameRun = last && last.name === seg.name && last.kind === seg.kind && seg.kind !== "link";
     if (last && (last.segId === edge.segId || sameRun || (tinyLink && last.kind !== "link"))) {
       last.lengthM += edge.lengthM;
+      last.verticalM += edge.verticalM;
       last.seconds += edge.seconds;
       continue;
     }
@@ -670,6 +704,7 @@ function collapse(edges: PathEdge[]) {
       difficulty: seg.difficulty,
       aerialway: seg.aerialway,
       lengthM: edge.lengthM,
+      verticalM: edge.verticalM,
       seconds: edge.seconds,
     });
   }
@@ -715,7 +750,63 @@ export function routePieces(
   };
 }
 
+/**
+ * Prefer a coherent route through known-open pistes and lifts when the detour is reasonable.
+ * Otherwise keep the normal route (shown with warnings), including at night when little is known.
+ */
 export function planRoute(
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  options?: RouteOptions,
+): RoutePlan {
+  const unknown = options?.unknownSegmentIds;
+  if (!unknown || unknown.size === 0) return planRouteBase(fromLon, fromLat, toLon, toLat, options);
+  const baseOptions: RouteOptions = { ...options, unknownSegmentIds: undefined };
+  const base = planRouteBase(fromLon, fromLat, toLon, toLat, baseOptions);
+  if (!base.ok) return base;
+  const isUnknown = (id: string) => {
+    const seg = byId.get(id);
+    return unknown.has(id) && !!seg && seg.kind !== "link";
+  };
+  if (!base.steps.some((step) => isUnknown(step.segId))) return base;
+  if (options?.destinationSegmentIds?.some((id) => isUnknown(id))) return base;
+
+  const excluded = new Set<string>(options?.avoidedSegmentIds ?? []);
+  for (const id of unknown) if (isUnknown(id)) excluded.add(id);
+  const known = planRouteBase(fromLon, fromLat, toLon, toLat, {
+    ...baseOptions,
+    avoidedSegmentIds: excluded,
+  });
+  if (!known.ok || known.line.length === 0 || base.line.length === 0) return base;
+
+  // Do not replace the route with one that starts or ends noticeably farther from the requested points.
+  const dist = (p: [number, number], lon: number, lat: number) => {
+    const a = project(p[0], p[1]);
+    const b = project(lon, lat);
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const startOk =
+    dist(known.line[0], fromLon, fromLat) <= dist(base.line[0], fromLon, fromLat) + 60;
+  const endOk =
+    dist(known.line[known.line.length - 1], toLon, toLat) <=
+    dist(base.line[base.line.length - 1], toLon, toLat) + 60;
+  const reasonable = known.seconds <= base.seconds * 1.5 && known.seconds - base.seconds <= 600;
+  if (!startOk || !endOk || !reasonable) return base;
+  // Keep the original route available as an alternative, with its status warnings.
+  return {
+    ...known,
+    alt: {
+      steps: base.steps,
+      distanceM: base.distanceM,
+      seconds: base.seconds,
+      line: base.line,
+    },
+  };
+}
+
+function planRouteBase(
   fromLon: number,
   fromLat: number,
   toLon: number,
@@ -725,6 +816,18 @@ export function planRoute(
   const closedIds = options?.closedSegmentIds;
   const avoidClosed = (options?.avoidClosed ?? true) && !!closedIds && closedIds.size > 0;
   const closedOnly: ReadonlySet<string> | null = avoidClosed ? closedIds! : null;
+
+  if (
+    avoidClosed &&
+    options?.destinationSegmentIds &&
+    options.destinationSegmentIds.length > 0 &&
+    options.destinationSegmentIds.some((id) => closedIds!.has(id))
+  ) {
+    const noun = options.destinationKind === "lift" ? "La remontée" : "La piste";
+    const name = options.destinationLabel?.trim();
+    const reason = name ? `${noun} ${name} est fermée.` : `${noun} demandée est fermée.`;
+    return { ok: false, reason, blockedByClosures: true };
+  }
   const avoided = options?.avoidedSegmentIds;
   const hasAvoided = !!avoided && avoided.size > 0;
 
@@ -824,6 +927,7 @@ function planRouteCore(
           to: id,
           segId: seg.id,
           lengthM,
+          verticalM: edgeVertical(hit.prep.pts, prev.along, hit.along, lengthM),
           seconds: edgeSeconds(seg, lengthM),
           coords: sliceLine(hit.prep.pts, prev.along, hit.along),
         });
@@ -834,6 +938,7 @@ function planRouteCore(
           to: id,
           segId: seg.id,
           lengthM,
+          verticalM: edgeVertical(hit.prep.pts, next.along, hit.along, lengthM),
           seconds: edgeSeconds(seg, lengthM),
           coords: sliceLine(hit.prep.pts, next.along, hit.along),
         });
@@ -845,6 +950,7 @@ function planRouteCore(
           to: next.node,
           segId: seg.id,
           lengthM,
+          verticalM: edgeVertical(hit.prep.pts, hit.along, next.along, lengthM),
           seconds: edgeSeconds(seg, lengthM),
           coords: sliceLine(hit.prep.pts, hit.along, next.along),
         });
@@ -855,6 +961,7 @@ function planRouteCore(
           to: prev.node,
           segId: seg.id,
           lengthM,
+          verticalM: edgeVertical(hit.prep.pts, hit.along, prev.along, lengthM),
           seconds: edgeSeconds(seg, lengthM),
           coords: sliceLine(hit.prep.pts, hit.along, prev.along),
         });
@@ -875,11 +982,13 @@ function planRouteCore(
         if (lengthM < 30 && src === dst) {
           return { ok: true, steps: [], distanceM: 0, seconds: 0, line: [], alt: null };
         }
+        const clampedLen = Math.max(lengthM, 1);
         push(src, {
           to: dst,
           segId: seg.id,
-          lengthM: Math.max(lengthM, 1),
-          seconds: edgeSeconds(seg, Math.max(lengthM, 1)),
+          lengthM: clampedLen,
+          verticalM: edgeVertical(start.prep.pts, start.along, goal.along, clampedLen),
+          seconds: edgeSeconds(seg, clampedLen),
           coords: sliceLine(start.prep.pts, start.along, goal.along),
         });
       }

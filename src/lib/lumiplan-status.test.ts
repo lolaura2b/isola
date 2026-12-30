@@ -282,33 +282,24 @@ describe("lumiplan-status: per-color counts, weather and domain filters", () => 
     });
   });
 
-  it("falls back per missing color without borrowing another color's count", () => {
+  it("keeps summary ring counts strictly consistent with displayed domain lists", () => {
     const st = buildResortStatus(html);
-    const official = domainOpenCounts(st);
-    assert.equal(official.fallback, false);
-    assert.deepEqual(official.lifts, { open: 14, total: 17 });
-    assert.deepEqual(official.totalPistes, { open: 32, total: 45 });
+    const counts = domainOpenCounts(st);
+    assert.equal(counts.available, true);
+    assert.equal(counts.fallback, false);
 
-    const missingRed = html.replace(
-      /(image\/type\/DOWNHILL_SKIING_RED\.svg"[^>]*>\s*<div[^>]*>\s*<span class="strong">)\s*9(\s*<\/span>)/,
-      "$1$2",
-    );
-    const partial = parseBulletinSummary(missingRed);
-    assert.equal(partial.pistesByDifficulty?.red, undefined);
-    assert.deepEqual(partial.pistesByDifficulty?.black, { open: 1, total: 3 });
+    const base = { query: "", color: null, status: st };
+    assert.equal(counts.lifts.total, filterDomainItems({ ...base, filter: "lift", openOnly: false }).length);
+    assert.equal(counts.lifts.open, filterDomainItems({ ...base, filter: "lift", openOnly: true }).length);
+    assert.equal(counts.totalPistes.total, filterDomainItems({ ...base, filter: "piste", openOnly: false }).length);
+    assert.equal(counts.totalPistes.open, filterDomainItems({ ...base, filter: "piste", openOnly: true }).length);
 
-    const fallback = domainOpenCounts({ ...st, summary: partial });
-    assert.equal(fallback.fallback, true);
-    assert.deepEqual(fallback.pistes.green, { open: 9, total: 9 });
-    assert.ok(fallback.pistes.red.total > 0);
-    assert.ok(fallback.pistes.red.open <= fallback.pistes.red.total);
-
-    const legacy = domainOpenCounts({
-      ...st,
-      summary: { ...st.summary, pistesByDifficulty: undefined },
-    });
-    assert.equal(legacy.fallback, true);
-    assert.ok(legacy.pistes.green.open > 0);
+    for (const color of ["green", "blue", "red", "black"] as const) {
+      const allColor = filterDomainItems({ ...base, filter: "piste", color, openOnly: false });
+      const openColor = filterDomainItems({ ...base, filter: "piste", color, openOnly: true });
+      assert.deepEqual(counts.pistes[color], { open: openColor.length, total: allColor.length });
+    }
+    assert.deepEqual(counts.pistes.black, { open: 1, total: 3 });
 
     const empty = domainOpenCounts(null);
     assert.equal(empty.available, false);

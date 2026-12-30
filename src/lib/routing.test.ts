@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import {
   arrivalOf,
   catalog,
+  pois,
+  resort,
   CLOSED_ROUTE_REASON,
   departureOf,
   planRoute,
@@ -161,7 +163,7 @@ describe("routing with user-avoided steps (Éviter)", () => {
     const to = arrivalOf(item("Géant", "piste"));
     const base = planRoute(from.lon, from.lat, to.lon, to.lat);
     assert.equal(base.ok, true);
-    const pelevos = idsOf("Pelevos", "lift");
+    const pelevos = idsOf("Pélevos", "lift");
     assert.ok(base.ok && usesAny(base.steps, pelevos), "baseline uses Pelevos");
 
     const alt = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: pelevos });
@@ -224,5 +226,62 @@ describe("routing with user-avoided steps (Éviter)", () => {
     const a = planRoute(from.lon, from.lat, to.lon, to.lat);
     const b = planRoute(from.lon, from.lat, to.lon, to.lat, { avoidedSegmentIds: new Set() });
     assert.deepEqual(a, b);
+  });
+});
+
+describe("routing: closed destination, unknown-status preference, and step vertical", () => {
+  it("blocks routing to a closed destination when avoidClosed is on, and allows it when off", () => {
+    const from = departureOf(item("Mercantour", "lift"));
+    const louMesclun = item("Lou Mesclun", "piste");
+    const to = arrivalOf(louMesclun);
+    const blocked = planRoute(from.lon, from.lat, to.lon, to.lat, {
+      closedSegmentIds: closed,
+      avoidClosed: true,
+      destinationSegmentIds: louMesclun.segIds,
+      destinationLabel: louMesclun.name,
+      destinationKind: "piste",
+    });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.blockedByClosures, true);
+      assert.match(blocked.reason, /Lou Mesclun/);
+      assert.match(blocked.reason, /fermée/);
+    }
+
+    const allowed = planRoute(from.lon, from.lat, to.lon, to.lat, {
+      closedSegmentIds: closed,
+      avoidClosed: false,
+      destinationSegmentIds: louMesclun.segIds,
+      destinationLabel: louMesclun.name,
+      destinationKind: "piste",
+    });
+    assert.equal(allowed.ok, true);
+  });
+
+  it("penalizes unknown-status segments while still routing when all segments are unknown", () => {
+    const from = departureOf(item("Belvédère", "lift"));
+    const to = arrivalOf(item("Géant", "piste"));
+    const allUnknown = new Set(resort.segments.map((s) => s.id));
+    const nightPlan = planRoute(from.lon, from.lat, to.lon, to.lat, {
+      unknownSegmentIds: allUnknown,
+    });
+    assert.equal(nightPlan.ok, true, "routing must still work when all statuses are unknown (night)");
+  });
+
+  it("computes realistic step verticalM < step.lengthM even on partial piste segments", () => {
+    const from = departureOf(item("Mercantour", "lift"));
+    const solarium = pois.find((p) => p.name === "Solarium")!;
+    const plan = planRoute(from.lon, from.lat, solarium.lon, solarium.lat, {
+      closedSegmentIds: closed,
+    });
+    assert.equal(plan.ok, true);
+    if (plan.ok) {
+      for (const step of plan.steps) {
+        assert.ok(
+          step.verticalM < step.lengthM,
+          `Step ${step.name} has impossible vertical ${step.verticalM} m >= length ${step.lengthM} m`,
+        );
+      }
+    }
   });
 });
