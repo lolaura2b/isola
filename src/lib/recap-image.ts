@@ -112,7 +112,7 @@ export function renderRecapImage(r: OutingRecap, hours: string): RecapImage | nu
   const tw = (inner - gap) / 2;
   const tiles: [string, string][] = [
     ["Dénivelé descendu", formatMeters(r.downM)],
-    ["Monté en remontée", formatMeters(r.upM)],
+    [r.liftRides === 1 ? "Remontée" : "Remontées", String(r.liftRides)],
     ["Vitesse max", formatKmh(r.maxMps) + " km/h"],
     ["Temps de ski", dur(r.movingMs)],
   ];

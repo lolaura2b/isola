@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IsolaNativeApi } from "./native-bridge.ts";
-import type { OutingRecap } from "./outings.ts";
+import { formatMeters, type OutingRecap } from "./outings.ts";
 import { recapShareLabel, recapShareMode, recapText, shareRecap } from "./recap-share.ts";
 
 const recap: OutingRecap = {
@@ -37,7 +37,20 @@ const none = () => assert.fail("unexpected download");
 test("recap text lists stats and pistes", () => {
   const t = recapText(recap);
   assert.match(t, /Grizli/);
-  assert.doesNotMatch(t, /Remontées :/);
+  assert.doesNotMatch(t, /^Remontées :$/m);
+});
+
+test("recap text shares lift rides instead of ascent", () => {
+  for (const [liftRides, line] of [
+    [0, "Remontées : 0"],
+    [1, "Remontée : 1"],
+    [7, "Remontées : 7"],
+  ] as const) {
+    const t = recapText({ ...recap, liftRides });
+    assert.ok(t.split("\n").includes(line), t);
+    assert.ok(t.includes("Dénivelé descendu : " + formatMeters(recap.downM)));
+    assert.doesNotMatch(t, /Monté en remontée|D\+/);
+  }
 });
 
 test("Android 1.5 shares the image", async () => {

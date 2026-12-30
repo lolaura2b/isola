@@ -15,7 +15,7 @@ export function recapText(r: OutingRecap): string {
     "",
     "Distance skiée : " + formatKm(r.distanceM),
     "Dénivelé descendu : " + formatMeters(r.downM),
-    "Monté en remontée : " + formatMeters(r.upM),
+    (r.liftRides === 1 ? "Remontée : " : "Remontées : ") + r.liftRides,
     "Vitesse max : " + formatKmh(r.maxMps) + " km/h",
     "Temps de ski : " + dur(r.movingMs),
     "Temps total : " + dur(r.totalMs),

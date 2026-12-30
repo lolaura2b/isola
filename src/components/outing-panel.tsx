@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowLeft,
-  ArrowUpRight,
+  CableCar,
   CalendarDays,
   ChevronRight,
   Download,
@@ -348,9 +348,9 @@ function RecapView({
           value={formatMeters(r.downM)}
         />
         <Tile
-          icon={<ArrowUpRight className="size-4" />}
-          label="Monté en remontée"
-          value={formatMeters(r.upM)}
+          icon={<CableCar className="size-4" />}
+          label={r.liftRides === 1 ? "Remontée" : "Remontées"}
+          value={String(r.liftRides)}
         />
         <Tile
           icon={<Gauge className="size-4" />}
