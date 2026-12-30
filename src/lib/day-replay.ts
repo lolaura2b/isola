@@ -7,8 +7,12 @@ import {
 } from "./official-map-snap.ts";
 import { project, unproject } from "./geo.ts";
 import { pointAtAlong } from "./map-matcher.ts";
-import { relatedSegmentIds, segmentById } from "./network.ts";
-import { OFFICIAL_MAP_HEIGHT, OFFICIAL_MAP_WIDTH } from "./official-map-warp.ts";
+import { relatedSegmentIds, resort, segmentById } from "./network.ts";
+import {
+  gpsToOfficialPixel,
+  OFFICIAL_MAP_HEIGHT,
+  OFFICIAL_MAP_WIDTH,
+} from "./official-map-warp.ts";
 import type { OutingDay, OutingVisit, TracePoint } from "./outings.ts";
 
 /** Gaps >= 15 min get a visible "Pause" bubble on the map. */
@@ -91,6 +95,8 @@ export type ReplayGlideStep = {
   durationSec: number;
   /** Very long connector: the avatar hops across quickly and no line is drawn. */
   hop: boolean;
+  /** Connection following the domain's pistes or links, when one is available. */
+  path?: readonly OfficialTracePoint[];
 };
 
 export type ReplayStep = ReplayVisitStep | ReplayPauseStep | ReplayGlideStep;
@@ -144,9 +150,7 @@ export function easeInOutCubic(t: number): number {
 function traceCumLengths(trace: readonly OfficialTracePoint[]): number[] {
   const out = [0];
   for (let i = 1; i < trace.length; i++) {
-    out.push(
-      out[i - 1] + Math.hypot(trace[i][0] - trace[i - 1][0], trace[i][1] - trace[i - 1][1]),
-    );
+    out.push(out[i - 1] + Math.hypot(trace[i][0] - trace[i - 1][0], trace[i][1] - trace[i - 1][1]));
   }
   return out;
 }
@@ -260,7 +264,10 @@ function bestHit(visit: OutingVisit, pt: TracePoint): (TraceHit & { segId: strin
   return best;
 }
 
-function projectedPointAtFraction(segId: string, fraction: number): { x: number; y: number } | null {
+function projectedPointAtFraction(
+  segId: string,
+  fraction: number,
+): { x: number; y: number } | null {
   const len = segmentLengthM(segId);
   if (!(len > 0)) return null;
   const pt = pointAtAlong(segId, clamp(fraction, 0, 1) * len);
@@ -419,7 +426,8 @@ export function computeVisitPortions(
         // Points that climb back up the piste (for example a lift running
         // beside it) do not belong to this descent: stop the visit there.
         if (hits.length >= 2) {
-          const own = h.segId === visit.segId ? h : hitOnSegment(visit.segId, trace[i][0], trace[i][1]);
+          const own =
+            h.segId === visit.segId ? h : hitOnSegment(visit.segId, trace[i][0], trace[i][1]);
           const maxSoFar = Math.max(...hits.map((x) => x.fraction));
           const backM = own ? (maxSoFar - own.fraction) * segmentLengthM(visit.segId) : 0;
           if (backM > 60) break;
@@ -601,6 +609,55 @@ export function computeVisitPortions(
   return portions;
 }
 
+/** Closest point to a target on the part of a segment from `from` to `to`. */
+function closestAhead(
+  segId: string,
+  from: number,
+  to: number,
+  target: { x: number; y: number },
+): { fraction: number; distanceM: number } | null {
+  let best: { fraction: number; distanceM: number } | null = null;
+  const len = segmentLengthM(segId);
+  if (!(len > 0)) return null;
+  const n = Math.max(10, Math.min(200, Math.ceil(((to - from) * len) / 20)));
+  for (let k = 0; k <= n; k++) {
+    const fraction = from + ((to - from) * k) / n;
+    const pt = pointAtAlong(segId, fraction * len);
+    if (!pt) continue;
+    const distanceM = Math.hypot(pt.x - target.x, pt.y - target.y);
+    if (!best || distanceM < best.distanceM) best = { fraction, distanceM };
+  }
+  return best;
+}
+
+/** First place, going downhill, where a piste meets the next piste. */
+function crossingAhead(
+  segId: string,
+  from: number,
+  nextId: string,
+): { fraction: number; distanceM: number } | null {
+  const len = segmentLengthM(segId);
+  if (!(len > 0)) return null;
+  const n = Math.max(10, Math.min(200, Math.ceil(((1 - from) * len) / 25)));
+  let best: { fraction: number; distanceM: number } | null = null;
+  let run: { fraction: number; distanceM: number } | null = null;
+  for (let k = 1; k <= n; k++) {
+    const fraction = from + ((1 - from) * k) / n;
+    const pt = pointAtAlong(segId, fraction * len);
+    if (!pt) continue;
+    const h = hitOnSegment(nextId, pt.x, pt.y);
+    if (!h) continue;
+    if (h.distanceM <= 45 && h.fraction < 0.97) {
+      if (!run || h.distanceM < run.distanceM) run = { fraction, distanceM: h.distanceM };
+    } else if (run) {
+      return run;
+    }
+    if (h.fraction < 0.97 && (!best || h.distanceM < best.distanceM))
+      best = { fraction, distanceM: h.distanceM };
+  }
+  return run ?? best;
+}
+
 /** Cuts the drawn official trace to the travelled portion (travel direction kept). */
 function sliceOfficialPortion(
   trace: readonly OfficialTracePoint[],
@@ -621,6 +678,87 @@ function sliceOfficialPortion(
   out.push([b.x, b.y]);
   if (out.length < 2) out.push([b.x, b.y]);
   return toF < fromF ? out.reverse() : out;
+}
+
+/** Nearest point on a drawn line, with its progress along that line. */
+function nearestOnOfficial(
+  trace: readonly OfficialTracePoint[],
+  p: ReplayPoint,
+  minF = 0,
+): { fraction: number; distance: number; point: OfficialTracePoint } {
+  const cum = traceCumLengths(trace);
+  const total = cum[cum.length - 1] || 1;
+  let best = { fraction: minF, distance: Infinity, point: trace[0] };
+  for (let i = 1; i < trace.length; i++) {
+    const a = trace[i - 1];
+    const b = trace[i];
+    const len = cum[i] - cum[i - 1];
+    if (cum[i] / total < minF) continue;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    let u = l2 > 0 ? clamp(((p.x - a[0]) * dx + (p.y - a[1]) * dy) / l2, 0, 1) : 0;
+    if (len > 0) u = Math.max(u, clamp((minF * total - cum[i - 1]) / len, 0, 1));
+    const x = a[0] + dx * u;
+    const y = a[1] + dy * u;
+    const distance = Math.hypot(x - p.x, y - p.y);
+    if (distance < best.distance)
+      best = { fraction: (cum[i - 1] + len * u) / total, distance, point: [x, y] };
+  }
+  return best;
+}
+
+/**
+ * A short drawn connection between two visits: the rest of the previous piste,
+ * a link, or another piste leading directly to the next visit. Never uses a lift
+ * and never climbs a piste.
+ */
+function connectionPath(
+  prev: OutingVisit,
+  next: OutingVisit,
+  from: OfficialTracePoint,
+  to: OfficialTracePoint,
+  traceLookup: TraceLookup,
+): OfficialTracePoint[] | null {
+  const direct = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  if (direct < 30 || direct > LONG_GLIDE_PX) return null;
+  let best: OfficialTracePoint[] | null = null;
+  let bestCost = Infinity;
+  const candidates = resort.segments.filter((s) => s.kind !== "lift");
+  for (const seg of candidates) {
+    let line = traceLookup(seg.id);
+    if ((!line || line.length < 2) && seg.kind === "link" && traceLookup === officialTrace) {
+      line = seg.coords.map(([lon, lat]) => {
+        const p = gpsToOfficialPixel(lon, lat);
+        return [p.x, p.y] as OfficialTracePoint;
+      });
+    }
+    if (!line || line.length < 2) continue;
+    const directions: (readonly OfficialTracePoint[])[] =
+      seg.kind === "link" && seg.dir === "both" ? [line, [...line].reverse()] : [line];
+    for (const dir of directions) {
+      const a = nearestOnOfficial(dir, { x: from[0], y: from[1] });
+      if (a.distance > 45) continue;
+      const b = nearestOnOfficial(dir, { x: to[0], y: to[1] }, a.fraction);
+      if (b.distance > 45 || b.fraction <= a.fraction) continue;
+      const mid = sliceOfficialPortion(dir, a.fraction, b.fraction);
+      const path: OfficialTracePoint[] = [[from[0], from[1]], ...mid, [to[0], to[1]]];
+      const cum = traceCumLengths(path);
+      const length = cum[cum.length - 1];
+      if (length > direct * 1.6 + 30) continue;
+      const cost =
+        length +
+        a.distance +
+        b.distance -
+        (seg.kind === "link" ? 20 : 0) -
+        (seg.id === prev.segId || seg.id === next.segId ? 10 : 0);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = path;
+      }
+    }
+  }
+  return best;
 }
 
 /** True when at least one visit in the day has an official map trace to animate. */
@@ -648,9 +786,7 @@ export function buildDayReplay(
     .map((visit, idx) => ({ visit, idx }))
     .sort(
       (a, b) =>
-        a.visit.startedAt - b.visit.startedAt ||
-        a.visit.endedAt - b.visit.endedAt ||
-        a.idx - b.idx,
+        a.visit.startedAt - b.visit.startedAt || a.visit.endedAt - b.visit.endedAt || a.idx - b.idx,
     );
 
   const valid: {
@@ -670,6 +806,111 @@ export function buildDayReplay(
     day.trace,
   );
 
+  // Lifts are always ridden from the bottom station to the top. Only the
+  // beginning or the end of the day's recording may start or stop on a lift.
+  for (let oi = 0; oi < ordered.length; oi++) {
+    const visit = ordered[oi].visit;
+    if (visit.kind !== "lift") continue;
+    let from = 0;
+    let to = 1;
+    const len = segmentLengthM(visit.segId);
+    if (oi === 0 && day.trace && day.trace.length > 0) {
+      const h = hitOnSegment(visit.segId, day.trace[0][0], day.trace[0][1]);
+      if (
+        h &&
+        h.distanceM <= TRACE_MATCH_TOLERANCE_M &&
+        h.fraction * len > END_SNAP_M &&
+        h.fraction < 0.95
+      )
+        from = h.fraction;
+    }
+    if (oi === ordered.length - 1 && day.trace && day.trace.length > 0) {
+      const last = day.trace[day.trace.length - 1];
+      const h = hitOnSegment(visit.segId, last[0], last[1]);
+      if (
+        h &&
+        h.distanceM <= TRACE_MATCH_TOLERANCE_M &&
+        (1 - h.fraction) * len > END_SNAP_M &&
+        h.fraction > from + 0.04
+      )
+        to = h.fraction;
+    }
+    portions[oi] =
+      from === 0 && to === 1 ? { from: 0, to: 1, source: "full" } : { from, to, source: "trace" };
+  }
+
+  // Outings saved without a detailed trace: reconstruct a continuous day from
+  // the junctions between the recorded pistes and lift stations.
+  if (!day.trace || day.trace.length === 0) {
+    let prevEnd: { x: number; y: number } | null = null;
+    for (let oi = 0; oi < ordered.length; oi++) {
+      const visit = ordered[oi].visit;
+      if (visit.kind === "lift") {
+        prevEnd = projectedPointAtFraction(visit.segId, 1);
+        continue;
+      }
+      const len = segmentLengthM(visit.segId);
+      if (!(len > 0)) continue;
+      const p = { ...portions[oi] };
+      const next = ordered[oi + 1]?.visit;
+      let changed = false;
+      if (prevEnd) {
+        const h = hitOnSegment(visit.segId, prevEnd.x, prevEnd.y);
+        const current = projectedPointAtFraction(visit.segId, p.from);
+        const currentD = current
+          ? Math.hypot(current.x - prevEnd.x, current.y - prevEnd.y)
+          : Infinity;
+        if (h && h.distanceM <= JUNCTION_TOL_M && h.fraction < 0.97 && currentD > 120) {
+          const from = snapStart(h.fraction, len);
+          const share =
+            visit.distanceM > 0
+              ? clamp(visit.distanceM / len, FALLBACK_MIN_SHARE, 1)
+              : p.to - p.from;
+          p.from = from;
+          p.to = snapEnd(Math.min(1, from + share), len);
+          changed = true;
+        }
+      }
+      if (next && next.kind !== "lift" && next.segId !== visit.segId) {
+        const exit = projectedPointAtFraction(visit.segId, p.to);
+        const np = portions[oi + 1];
+        const entry = projectedPointAtFraction(next.segId, np.from);
+        const d = exit && entry ? Math.hypot(exit.x - entry.x, exit.y - entry.y) : 0;
+        const nextHit = exit ? hitOnSegment(next.segId, exit.x, exit.y) : null;
+        if (d > 120 && (!nextHit || nextHit.distanceM > JUNCTION_TOL_M)) {
+          const ahead = crossingAhead(visit.segId, p.from, next.segId);
+          if (ahead && ahead.distanceM <= JUNCTION_TOL_M) {
+            p.to = snapEnd(ahead.fraction, len);
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        p.to = Math.max(p.from, p.to);
+        portions[oi] = { ...p, source: "distance" };
+      }
+      prevEnd = projectedPointAtFraction(visit.segId, portions[oi].to);
+    }
+  }
+
+  // Before boarding a lift, continue down the previous piste to the lift's
+  // bottom station when that piste leads there.
+  for (let oi = 0; oi + 1 < ordered.length; oi++) {
+    const visit = ordered[oi].visit;
+    const next = ordered[oi + 1].visit;
+    if (visit.kind === "lift" || next.kind !== "lift") continue;
+    const p = portions[oi];
+    const bottom = projectedPointAtFraction(next.segId, 0);
+    const exit = projectedPointAtFraction(visit.segId, p.to);
+    const len = segmentLengthM(visit.segId);
+    if (!bottom || !exit || !(len > 0)) continue;
+    const d = Math.hypot(exit.x - bottom.x, exit.y - bottom.y);
+    const c = closestAhead(visit.segId, p.to, 1, bottom);
+    if (c && c.distanceM <= JUNCTION_TOL_M && d - c.distanceM > 60 && c.fraction > p.from) {
+      portions[oi] = { ...p, to: Math.max(p.from, snapEnd(c.fraction, len)) };
+    }
+  }
+
   // Leaving a piste mid-way for the next one: end the drawn portion where the
   // next piste comes closest, instead of carrying on to the bottom and jumping.
   const trimmedTo: (number | null)[] = portions.map(() => null);
@@ -684,7 +925,10 @@ export function buildDayReplay(
     if (!full || !fullNext || full.length < 2 || fullNext.length < 2) continue;
     const a = traceFraction(visit.segId, p.from);
     const b = traceFraction(visit.segId, p.to);
-    const here = pointOnTrace(sliceOfficialPortion(full, a, b).slice(-1)[0] === undefined ? full : full, 0);
+    const here = pointOnTrace(
+      sliceOfficialPortion(full, a, b).slice(-1)[0] === undefined ? full : full,
+      0,
+    );
     const endPt = pointOnTrace(full, b);
     const na = traceFraction(next.segId, pn.from);
     const nb = traceFraction(next.segId, pn.to);
@@ -724,7 +968,10 @@ export function buildDayReplay(
       valid.push({
         oi,
         visit,
-        trace: [[0, 0], [0, 0]],
+        trace: [
+          [0, 0],
+          [0, 0],
+        ],
         cumLengths: [0, 0],
         totalLength: 0,
         fromFraction: portion?.from ?? 0,
@@ -738,7 +985,7 @@ export function buildDayReplay(
     let fromFraction = 0;
     let toFraction = 1;
     let portionSource: ReplayPortionSource = "full";
-    if (visit.kind !== "lift" && portion && !(portion.from === 0 && portion.to === 1)) {
+    if (portion && !(portion.from === 0 && portion.to === 1)) {
       // GPS progress -> position on the drawn official line.
       const a = traceFraction(visit.segId, portion.from);
       const b = trimmedTo[oi] ?? traceFraction(visit.segId, portion.to);
@@ -751,7 +998,110 @@ export function buildDayReplay(
     }
     const cumLengths = traceCumLengths(trace);
     const totalLength = cumLengths[cumLengths.length - 1] || 0;
-    valid.push({ oi, visit, trace, cumLengths, totalLength, fromFraction, toFraction, portionSource });
+    valid.push({
+      oi,
+      visit,
+      trace,
+      cumLengths,
+      totalLength,
+      fromFraction,
+      toFraction,
+      portionSource,
+    });
+  }
+
+  // Remaining large gaps in outings without a trace: bring the two pistes
+  // together where they meet on the official plan. Pistes only move downhill
+  // within themselves; lifts keep their stations.
+  if (!day.trace || day.trace.length === 0) {
+    for (let k = 1; k < valid.length; k++) {
+      const prev = valid[k - 1];
+      const cur = valid[k];
+      if (cur.oi !== prev.oi + 1) continue;
+      const a = prev.trace[prev.trace.length - 1];
+      const b = cur.trace[0];
+      const gap = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (gap <= 140) continue;
+      const pf = traceLookup(prev.visit.segId);
+      const cf = traceLookup(cur.visit.segId);
+      if (!pf || !cf || pf.length < 2 || cf.length < 2) continue;
+
+      let best = { d: gap, pFrom: prev.fromFraction, cFrom: cur.fromFraction, change: 0 };
+      const samples = (
+        segId: string,
+        full: readonly OfficialTracePoint[],
+        lo: number,
+        hi: number,
+      ) => {
+        const out: { f: number; x: number; y: number }[] = [];
+        for (let j = 0; j <= 60; j++) {
+          const fr = lo + ((hi - lo) * j) / 60;
+          const p = pointOnTrace(full, traceFraction(segId, fr));
+          out.push({ f: fr, x: p.x, y: p.y });
+        }
+        return out;
+      };
+      if (cur.visit.kind !== "lift") {
+        // Start the next piste where the previous segment reaches it.
+        for (const c of samples(cur.visit.segId, cf, 0, Math.max(0, cur.toFraction - 0.04))) {
+          const d = Math.hypot(a[0] - c.x, a[1] - c.y);
+          if (d < best.d) best = { d, pFrom: prev.toFraction, cFrom: c.f, change: 2 };
+        }
+      }
+      if (prev.visit.kind !== "lift") {
+        for (const p of samples(prev.visit.segId, pf, Math.min(1, prev.fromFraction + 0.04), 1)) {
+          const d = Math.hypot(p.x - b[0], p.y - b[1]);
+          if (d < best.d) best = { d, pFrom: p.f, cFrom: cur.fromFraction, change: 1 };
+          if (cur.visit.kind !== "lift") {
+            const c = nearestOnOfficial(cf, { x: p.x, y: p.y });
+            if (c.distance < best.d) {
+              // Convert drawn progress back to progress along the segment.
+              let lo = 0;
+              let hi = 1;
+              for (let n = 0; n < 20; n++) {
+                const mid = (lo + hi) / 2;
+                if (traceFraction(cur.visit.segId, mid) < c.fraction) lo = mid;
+                else hi = mid;
+              }
+              const cfr = (lo + hi) / 2;
+              if (cfr < cur.toFraction - 0.02)
+                best = { d: c.distance, pFrom: p.f, cFrom: cfr, change: 3 };
+            }
+          }
+        }
+      }
+      if (!best.change || best.d > 140) continue;
+      if (best.change === 1 || best.change === 3) {
+        const tr = sliceOfficialPortion(
+          pf,
+          traceFraction(prev.visit.segId, prev.fromFraction),
+          traceFraction(prev.visit.segId, best.pFrom),
+        );
+        const cum = traceCumLengths(tr);
+        valid[k - 1] = {
+          ...prev,
+          toFraction: best.pFrom,
+          trace: tr,
+          cumLengths: cum,
+          totalLength: cum[cum.length - 1],
+        };
+      }
+      if (best.change === 2 || best.change === 3) {
+        const tr = sliceOfficialPortion(
+          cf,
+          traceFraction(cur.visit.segId, best.cFrom),
+          traceFraction(cur.visit.segId, cur.toFraction),
+        );
+        const cum = traceCumLengths(tr);
+        valid[k] = {
+          ...cur,
+          fromFraction: best.cFrom,
+          trace: tr,
+          cumLengths: cum,
+          totalLength: cum[cum.length - 1],
+        };
+      }
+    }
   }
 
   // A visited piste with no drawn line on the official plan (e.g. Piste bleue)
@@ -765,11 +1115,13 @@ export function buildDayReplay(
     if (mid.oi !== prev.oi + 1 || next.oi !== mid.oi + 1) continue;
     const a = prev.trace[prev.trace.length - 1];
     const b = next.trace[0];
-    const link: OfficialTracePoint[] = [[a[0], a[1]], [b[0], b[1]]];
+    const link: OfficialTracePoint[] = [
+      [a[0], a[1]],
+      [b[0], b[1]],
+    ];
     const cum = traceCumLengths(link);
     valid[k] = { ...mid, trace: link, cumLengths: cum, totalLength: cum[cum.length - 1] || 0 };
   }
-
 
   if (valid.length === 0) return null;
 
@@ -834,9 +1186,17 @@ export function buildDayReplay(
       }
 
       const pxDist = Math.hypot(curStartPt[0] - prevEndPt[0], curStartPt[1] - prevEndPt[1]);
-      if (pxDist >= GLIDE_MIN_PX) {
+      const boardingLift = cur.visit.kind === "lift" && prev.visit.kind !== "lift";
+      if (pxDist >= GLIDE_MIN_PX || (boardingLift && pxDist > 1)) {
         const hop = pxDist > LONG_GLIDE_PX;
-        const dur = hop ? 0.3 : clamp(pxDist / 280, 0.35, 1.0);
+        const path = hop
+          ? null
+          : connectionPath(prev.visit, cur.visit, prevEndPt, curStartPt, traceLookup);
+        const dur = hop
+          ? 0.3
+          : boardingLift
+            ? clamp(pxDist / 180, 0.65, 1.2)
+            : clamp(pxDist / 280, 0.35, 1.0);
         const glideStartTs = Math.max(
           prev.visit.endedAt,
           cur.visit.startedAt - Math.min(gapMs, 30_000),
@@ -851,6 +1211,7 @@ export function buildDayReplay(
           endSec: cursorSec + dur,
           durationSec: dur,
           hop,
+          ...(path ? { path } : {}),
         });
         cursorSec += dur;
       }
@@ -996,8 +1357,7 @@ export function sampleDayReplay(timeline: DayReplayTimeline, tSecRaw: number): R
   if (activeStep.kind === "visit") {
     const res = pointAndDirAtFraction(activeStep.trace, activeStep.cumLengths, localF);
     const clockMs =
-      activeStep.visit.startedAt +
-      (activeStep.visit.endedAt - activeStep.visit.startedAt) * localF;
+      activeStep.visit.startedAt + (activeStep.visit.endedAt - activeStep.visit.startedAt) * localF;
     return {
       tSec,
       progress,
@@ -1022,8 +1382,7 @@ export function sampleDayReplay(timeline: DayReplayTimeline, tSecRaw: number): R
   }
 
   if (activeStep.kind === "pause") {
-    const clockMs =
-      activeStep.startedAt + (activeStep.endedAt - activeStep.startedAt) * localF;
+    const clockMs = activeStep.startedAt + (activeStep.endedAt - activeStep.startedAt) * localF;
     return {
       tSec,
       progress,
@@ -1050,21 +1409,28 @@ export function sampleDayReplay(timeline: DayReplayTimeline, tSecRaw: number): R
   const dx = activeStep.to.x - activeStep.from.x;
   const dy = activeStep.to.y - activeStep.from.y;
   const dist = Math.hypot(dx, dy) || 1;
-  const x = activeStep.from.x + dx * localF;
-  const y = activeStep.from.y + dy * localF;
-  const clockMs =
-    activeStep.startedAt + (activeStep.endedAt - activeStep.startedAt) * localF;
+  let x = activeStep.from.x + dx * localF;
+  let y = activeStep.from.y + dy * localF;
+  let glideDirX = dx / dist;
+  let glideDirY = dy / dist;
+  if (activeStep.path && activeStep.path.length >= 2) {
+    const p = pointAndDirAtFraction(activeStep.path, traceCumLengths(activeStep.path), localF);
+    x = p.x;
+    y = p.y;
+    glideDirX = p.dirX;
+    glideDirY = p.dirY;
+  }
+  const clockMs = activeStep.startedAt + (activeStep.endedAt - activeStep.startedAt) * localF;
   return {
     tSec,
     progress,
     phase: "active",
     phaseProgress:
-      (tSec - timeline.introEndSec) /
-      Math.max(0.001, timeline.activeEndSec - timeline.introEndSec),
+      (tSec - timeline.introEndSec) / Math.max(0.001, timeline.activeEndSec - timeline.introEndSec),
     x,
     y,
-    dirX: dx / dist,
-    dirY: dy / dist,
+    dirX: glideDirX,
+    dirY: glideDirY,
     clockMs,
     activeStep,
     activeVisit: null,

@@ -39,12 +39,7 @@ import {
   OFFICIAL_MAP_IMAGE_URL,
   OFFICIAL_MAP_WIDTH,
 } from "@/lib/official-map-warp";
-import {
-  formatClock,
-  formatDayLabel,
-  recapOf,
-  type OutingDay,
-} from "@/lib/outings";
+import { formatClock, formatDayLabel, recapOf, type OutingDay } from "@/lib/outings";
 import type { SelfProfile } from "@/lib/self-profile";
 
 const PISTE_COLOR: Record<string, string> = {
@@ -221,7 +216,27 @@ export function DayReplayModal({
   const activeGlowRef = useRef<SVGPathElement>(null);
   const activeCasingRef = useRef<SVGPathElement>(null);
   const activeStrokeRef = useRef<SVGPathElement>(null);
-  const activeGlideRef = useRef<SVGLineElement>(null);
+  const activeGlideRef = useRef<SVGPathElement>(null);
+  const mapReadyRef = useRef(false);
+  useEffect(() => {
+    let alive = true;
+    const img = new window.Image();
+    const ready = () => {
+      if (alive) mapReadyRef.current = true;
+    };
+    img.onload = ready;
+    // Do not block the replay if the plan cannot be loaded.
+    img.onerror = ready;
+    img.src = OFFICIAL_MAP_IMAGE_URL;
+    if (img.complete && img.naturalWidth > 0) ready();
+    const timer = window.setTimeout(ready, 8000);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+    };
+  }, []);
   const avatarGroupRef = useRef<SVGGElement>(null);
   const avatarWobbleRef = useRef<SVGGElement>(null);
   const avatarRingRef = useRef<SVGCircleElement>(null);
@@ -364,12 +379,28 @@ export function DayReplayModal({
       // Active glide connector
       if (sample.activeGlide && activeGlideRef.current) {
         const { step, fraction } = sample.activeGlide;
-        const gx = step.from.x + (step.to.x - step.from.x) * fraction;
-        const gy = step.from.y + (step.to.y - step.from.y) * fraction;
-        activeGlideRef.current.setAttribute("x1", step.from.x.toFixed(1));
-        activeGlideRef.current.setAttribute("y1", step.from.y.toFixed(1));
-        activeGlideRef.current.setAttribute("x2", gx.toFixed(1));
-        activeGlideRef.current.setAttribute("y2", gy.toFixed(1));
+        let d =
+          "M" +
+          step.from.x.toFixed(1) +
+          " " +
+          step.from.y.toFixed(1) +
+          " L" +
+          sample.x.toFixed(1) +
+          " " +
+          sample.y.toFixed(1);
+        if (step.path && step.path.length >= 2) {
+          let total = 0;
+          const cum = [0];
+          for (let i = 1; i < step.path.length; i++) {
+            total += Math.hypot(
+              step.path[i][0] - step.path[i - 1][0],
+              step.path[i][1] - step.path[i - 1][1],
+            );
+            cum.push(total);
+          }
+          d = sliceTraceToFraction(step.path, cum, fraction);
+        }
+        activeGlideRef.current.setAttribute("d", d);
         // Very long connectors hop: no line across the map, the avatar fades through.
         activeGlideRef.current.setAttribute("opacity", step.hop ? "0" : "0.75");
       } else {
@@ -454,7 +485,7 @@ export function DayReplayModal({
       lastTs = nowTs;
       const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-      if (playingRef.current && !document.hidden) {
+      if (playingRef.current && !document.hidden && mapReadyRef.current) {
         const nextT = tSecRef.current + dt * speedRef.current;
         if (nextT >= timeline.totalDurationSec) {
           tSecRef.current = timeline.totalDurationSec;
@@ -547,11 +578,7 @@ export function DayReplayModal({
     >
       {/* Full-screen Official Plan SVG Canvas */}
       <div ref={containerRef} className="relative h-full w-full flex-1">
-        <svg
-          ref={svgRef}
-          className="h-full w-full touch-none"
-          preserveAspectRatio="xMidYMid meet"
-        >
+        <svg ref={svgRef} className="h-full w-full touch-none" preserveAspectRatio="xMidYMid meet">
           {/* Official Isola 2000 illustrated piste plan */}
           <image
             href={OFFICIAL_MAP_IMAGE_URL}
@@ -605,8 +632,9 @@ export function DayReplayModal({
           </g>
 
           {/* Subtle dotted glide connector */}
-          <line
+          <path
             ref={activeGlideRef}
+            fill="none"
             stroke="#64748b"
             strokeWidth={4}
             strokeDasharray="6 7"
@@ -721,15 +749,10 @@ export function DayReplayModal({
               strokeWidth={2.5}
             />
             <polygon points="-7,6 7,6 0,14" fill={PAUSE_COLOR} />
-            <text
-              x={0}
-              y={-6}
-              textAnchor="middle"
-              fontSize={13.5}
-              fontWeight={800}
-              fill="#92400e"
-            >
-              {hud.activePause ? "Pause · " + formatPauseMinutes(hud.activePause.realGapMs) : "Pause"}
+            <text x={0} y={-6} textAnchor="middle" fontSize={13.5} fontWeight={800} fill="#92400e">
+              {hud.activePause
+                ? "Pause · " + formatPauseMinutes(hud.activePause.realGapMs)
+                : "Pause"}
             </text>
           </g>
         </svg>
