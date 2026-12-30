@@ -259,10 +259,10 @@ describe("recap", () => {
 
   it("aggregates pistes and lifts with counts and descents", () => {
     const seq: ["piste" | "lift", string][] = [
-      ["lift", "Pelevos"],
+      ["lift", "Pélevos"],
       ["piste", "Grizli"],
       ["piste", "Louveteau"],
-      ["lift", "Pelevos"],
+      ["lift", "Pélevos"],
       ["piste", "Grizli"],
       ["lift", "Marmottes"],
       ["piste", "Grizli"],
@@ -280,7 +280,7 @@ describe("recap", () => {
     assert.deepEqual(
       r.lifts.map((l) => [l.name, l.count, l.aerialway]),
       [
-        ["Pelevos", 2, "gondola"],
+        ["Pélevos", 2, "gondola"],
         ["Marmottes", 1, "chair_lift"],
       ],
     );
@@ -291,11 +291,11 @@ describe("recap", () => {
 
   it("counts every lift ride, including consecutive and repeated lifts", () => {
     const seq: ["piste" | "lift", string][] = [
-      ["lift", "Pelevos"],
+      ["lift", "Pélevos"],
       ["lift", "Marmottes"],
       ["piste", "Grizli"],
       ["piste", "Louveteau"],
-      ["lift", "Pelevos"],
+      ["lift", "Pélevos"],
       ["piste", "Grizli"],
     ];
     const visits = seq.map(([k, n], i) => visit(k, n, i));

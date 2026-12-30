@@ -100,6 +100,7 @@ export const LIFT_ID_ALIASES: Record<string, string> = {
 /** Verified aliases: resort.json piste name -> official Lumiplan piste name. */
 export const PISTE_NAME_ALIASES: Record<string, string> = {
   "Access Geniserie": "ACCES GENISSERIE",
+  "Accès Génisserie": "ACCES GENISSERIE",
   Boulevarde: "BOULEVARD",
   Grizli: "GRIZZLI",
   Cabane: "BAISSE CABANE",

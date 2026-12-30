@@ -23,68 +23,41 @@ function validCount(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n) && n >= 0;
 }
 
-function fallbackCount(items: CatalogItem[], status: ResortStatusPayload | null): OpenCount {
+function countCatalogItems(items: CatalogItem[], status: ResortStatusPayload | null): OpenCount {
   const segments = status?.segments;
-  const matched = new Map<string, boolean>();
-  for (const item of items) {
-    for (const id of item.segIds) {
-      const live = segments?.[id];
-      if (!live) continue;
-      const key = normalizeSearch(live.officialName || item.name);
-      matched.set(key, (matched.get(key) ?? true) && live.status === "open");
-    }
-  }
-  if (matched.size === 0) return { open: 0, total: items.length };
   let open = 0;
-  for (const isOpen of matched.values()) if (isOpen) open++;
-  return { open, total: matched.size };
+  for (const item of items) {
+    if (itemLiveStatus(item, segments).status === "open") open++;
+  }
+  return { open, total: items.length };
 }
 
+/**
+ * Open / total counts computed directly from the displayed catalog items so every
+ * summary ring matches the filtered list underneath (same deduplication, same statuses).
+ */
 export function domainOpenCounts(status: ResortStatusPayload | null) {
-  let fallback = false;
   const pistes = {} as Record<PisteColor, OpenCount>;
   for (const color of COLORS) {
-    const official = status?.summary?.pistesByDifficulty?.[color];
-    if (official && validCount(official.open) && validCount(official.total)) {
-      pistes[color] = { open: official.open, total: official.total };
-    } else {
-      fallback = true;
-      pistes[color] = fallbackCount(
-        catalog.filter((i) => i.kind === "piste" && i.difficulty === COLOR_DIFFICULTY[color]),
-        status,
-      );
-    }
-  }
-  const liftsOpen = status?.summary?.liftsOpen;
-  const liftsTotal = status?.summary?.liftsTotal;
-  let lifts: OpenCount;
-  if (validCount(liftsOpen) && validCount(liftsTotal)) {
-    lifts = { open: liftsOpen, total: liftsTotal };
-  } else {
-    fallback = true;
-    lifts = fallbackCount(
-      catalog.filter((i) => i.kind === "lift"),
+    pistes[color] = countCatalogItems(
+      catalog.filter((i) => i.kind === "piste" && i.difficulty === COLOR_DIFFICULTY[color]),
       status,
     );
   }
-  let totalPistes: OpenCount;
-  const po = status?.summary?.pistesOpen;
-  const pt = status?.summary?.pistesTotal;
-  if (validCount(po) && validCount(pt)) {
-    totalPistes = { open: po, total: pt };
-  } else {
-    fallback = true;
-    totalPistes = fallbackCount(
-      catalog.filter((i) => i.kind === "piste"),
-      status,
-    );
-  }
+  const lifts = countCatalogItems(
+    catalog.filter((i) => i.kind === "lift"),
+    status,
+  );
+  const totalPistes = countCatalogItems(
+    catalog.filter((i) => i.kind === "piste"),
+    status,
+  );
   const available =
     !!status &&
     (Object.keys(status.segments ?? {}).length > 0 ||
-      validCount(liftsOpen) ||
+      validCount(status.summary?.liftsOpen) ||
       Object.keys(status.summary?.pistesByDifficulty ?? {}).length > 0);
-  return { pistes, totalPistes, lifts, fallback, available };
+  return { pistes, totalPistes, lifts, fallback: false, available };
 }
 
 function normalize(value: string): string {

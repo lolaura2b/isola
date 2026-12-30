@@ -93,6 +93,7 @@ import { RDV_PIN_PREFIX, activeRdvPins, encodeRdv, rdvSpotForMeetup, type RdvSpo
 import { getIsolaNative } from "@/lib/native-bridge";
 import {
   closedSegmentIdsOf,
+  unknownSegmentIdsOf,
   itemLiveStatus,
   useResortStatus,
 } from "@/lib/resort-status-client";
@@ -195,6 +196,12 @@ export function SkiApp() {
     [resortStatus],
   );
   const closedKey = useMemo(() => [...closedSegmentIds].sort().join(","), [closedSegmentIds]);
+  const allSegmentIds = useMemo(() => resort.segments.map((seg) => seg.id), []);
+  const unknownSegmentIds = useMemo(
+    () => unknownSegmentIdsOf(allSegmentIds, resortStatus?.segments),
+    [allSegmentIds, resortStatus?.segments],
+  );
+  const unknownKey = useMemo(() => [...unknownSegmentIds].sort().join(","), [unknownSegmentIds]);
 
   // Incoming Ping Toast
   const [pingToast, setPingToast] = useState<SessionPing | null>(null);
@@ -286,7 +293,7 @@ export function SkiApp() {
   // Resilient GPS watcher (never dies permanently on temporary mountain timeouts)
   useEffect(() => {
     if (!gpsEnabled) {
-      setGpsStatus("off");
+      setGpsStatus((prev) => (prev === "denied" ? "denied" : "off"));
       return;
     }
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
@@ -472,11 +479,19 @@ export function SkiApp() {
     const fromLat = routeStart.kind === "gps" ? userOrigin.lat : routeStart.lat;
     const toLon = routeEnd.kind === "gps" ? userOrigin.lon : routeEnd.lon;
     const toLat = routeEnd.kind === "gps" ? userOrigin.lat : routeEnd.lat;
+    const destItem =
+      routeEnd.kind === "point" && routeEnd.itemId
+        ? catalog.find((c) => c.id === routeEnd.itemId) ?? null
+        : null;
     const plan = planRoute(fromLon, fromLat, toLon, toLat, {
       level: skierLevel,
       closedSegmentIds,
       avoidClosed,
       avoidedSegmentIds,
+      unknownSegmentIds,
+      destinationSegmentIds: destItem && destItem.kind !== "poi" ? destItem.segIds : undefined,
+      destinationLabel: destItem?.name,
+      destinationKind: destItem && destItem.kind !== "poi" ? destItem.kind : undefined,
     });
     setRoutePlan(plan);
     if (isNewRoute) {
@@ -488,7 +503,7 @@ export function SkiApp() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus, closedKey, avoidClosed, avoidedKey]);
+  }, [routeStart, routeEnd, skierLevel, userOrigin.lon, userOrigin.lat, triggerFocus, closedKey, unknownKey, avoidClosed, avoidedKey]);
 
   const selectCatalogItem = useCallback(
     (item: CatalogItem) => {
@@ -522,10 +537,15 @@ export function SkiApp() {
 
   const handleSwapRoute = useCallback(() => {
     if (!routeEnd) return;
-    const prevStart = routeStart;
-    setRouteStart(routeEnd);
-    setRouteEnd(prevStart);
-  }, [routeStart, routeEnd]);
+    const materialize = (ep: RouteEndpoint): RouteEndpoint =>
+      ep.kind === "gps" && !meFix
+        ? { kind: "point", lon: userOrigin.lon, lat: userOrigin.lat, label: "Front de Neige" }
+        : ep;
+    const nextEnd = materialize(routeStart);
+    const nextStart = materialize(routeEnd);
+    setRouteStart(nextStart);
+    setRouteEnd(nextEnd);
+  }, [routeStart, routeEnd, meFix, userOrigin.lon, userOrigin.lat]);
 
   const openFriendSheet = useCallback(
     (member: SessionMember) => {
@@ -928,8 +948,13 @@ export function SkiApp() {
           </div>
 
           {/* Instant Search Dropdown */}
-          {searchFocused && quickSearchResults.length > 0 && (
+          {searchFocused && (quickSearchResults.length > 0 || searchQuery.trim().length > 0) && (
             <div className="mt-1.5 max-h-[46dvh] overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/98 p-1.5 shadow-xl backdrop-blur-md">
+              {quickSearchResults.length === 0 && (
+                <p className="px-3 py-4 text-center text-sm text-slate-500">
+                  Aucun résultat dans le domaine.
+                </p>
+              )}
               {quickSearchResults.map((item) => {
                 const spec = item.kind === "lift" ? liftSpecFor(item.segIds) : null;
                 return (
@@ -986,7 +1011,8 @@ export function SkiApp() {
         </div>
 
         {/* Live Telemetry & GPS Status Pill */}
-        <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/92 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md">
+        <div className="pointer-events-auto flex flex-col gap-1.5 rounded-2xl border border-slate-200/80 bg-white/92 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
               className={`size-2 shrink-0 rounded-full ${
@@ -1009,7 +1035,7 @@ export function SkiApp() {
                     : gpsStatus === "retrying"
                       ? "Signal faible · reconnexion GPS…"
                       : gpsStatus === "denied"
-                        ? "Localisation refusée dans le navigateur"
+                        ? "Localisation refusée"
                         : "GPS en veille"}
             </span>
           </div>
@@ -1047,6 +1073,22 @@ export function SkiApp() {
               {gpsEnabled ? "GPS ON" : "Activer GPS"}
             </button>
           </div>
+          </div>
+          {gpsStatus === "denied" && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-800">
+              <span>
+                Autorise la localisation pour Isola Piste dans les réglages du téléphone.
+              </span>
+              <button
+                type="button"
+                onClick={() => setGpsStatus("off")}
+                aria-label="Fermer le message"
+                className="shrink-0 rounded-full p-0.5 text-red-500 hover:bg-red-100"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div ref={setSosSlot} className="empty:hidden" />
@@ -1482,7 +1524,16 @@ export function SkiApp() {
                                 spec?.speedMps ? `${spec.speedMps.toString().replace(".", ",")} m/s` : null,
                               ]
                                 .filter(Boolean)
-                                .join(" · ") || "Remontée"
+                                .join(" · ") ||
+                              [
+                                spec?.typeLabel ?? liftLabel(item.aerialway),
+                                spec?.lengthM ?? item.lengthM
+                                  ? formatKm(spec?.lengthM ?? item.lengthM)
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") ||
+                              "Remontée"
                             : item.kind === "piste"
                               ? `${diffLabel(item.difficulty)} · ${formatKm(item.lengthM)}${
                                   item.top > item.base ? ` · -${Math.round(item.top - item.base)} m` : ""
@@ -1636,9 +1687,9 @@ export function SkiApp() {
 
       <FriendlyBottomNav
         active={
-          sheet === null
+          sheet === null || sheet.kind === "detail"
             ? "carte"
-            : sheet.kind === "domain" || sheet.kind === "detail"
+            : sheet.kind === "domain"
               ? "domaine"
               : sheet.kind === "friends"
                 ? "amis"
