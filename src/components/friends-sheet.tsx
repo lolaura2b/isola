@@ -264,7 +264,7 @@ export function FriendsSheet({
   return (
     <div
       style={dragStyle}
-      className="pointer-events-auto mx-auto flex max-h-[82dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
+      className="pointer-events-auto mx-auto flex max-h-[min(82dvh,calc(100dvh_-_var(--fn-space,_84px)_-_8px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md"
     >
       {/* Draggable Header */}
       <div

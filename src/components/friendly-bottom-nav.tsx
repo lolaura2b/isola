@@ -5,7 +5,6 @@ import { skierBadgeGlyph } from "@/lib/avatars";
 import type { SessionMember } from "@/lib/sessions-types";
 import "./friendly-bottom-nav.css";
 
-export type NavVariant = "a" | "b" | "c";
 export type NavKey = "carte" | "domaine" | "amis" | "sortie";
 
 const tabs: { key: NavKey; label: string }[] = [
@@ -21,7 +20,6 @@ function Icon({ name }: { name: NavKey }) {
 }
 
 export default function FriendlyBottomNav({
-  variant,
   active,
   onSelect,
   inSession,
@@ -31,7 +29,6 @@ export default function FriendlyBottomNav({
   unread,
   recording,
 }: {
-  variant: NavVariant;
   active: NavKey | null;
   onSelect: (key: NavKey) => void;
   inSession: boolean;
@@ -41,28 +38,20 @@ export default function FriendlyBottomNav({
   unread: number;
   recording: boolean;
 }) {
-  // Friends come first; the whole group is shown to preserve the existing session count.
+  // Friends come first, followed by the current skier.
   const group = [...members.filter((m) => m.id !== meId), ...members.filter((m) => m.id === meId)];
-  const avatars = variant === "b" && inSession ? group.slice(0, 3) : [];
-  const activeIndex = tabs.findIndex((t) => t.key === active);
+  const avatars = inSession ? group.slice(0, 3) : [];
 
   return (
-    <nav className={`fn-nav fn-${variant}`} aria-label="Navigation principale">
+    <nav className="fn-nav" aria-label="Navigation principale">
       <div className="fn-surface">
-        {variant === "c" && activeIndex >= 0 && (
-          <span
-            className="fn-slider"
-            aria-hidden="true"
-            style={{ transform: `translateX(${activeIndex * 100}%)` }}
-          />
-        )}
         <div className="fn-grid">
           {tabs.map((tab) => {
             const selected = active === tab.key;
             const isFriends = tab.key === "amis";
             const isRecording = tab.key === "sortie" && recording;
             const showAvatars = isFriends && avatars.length > 0;
-            const showCount = isFriends && inSession && (!showAvatars || group.length > 3);
+            const showCount = isFriends && inSession;
             const description = [
               tab.label,
               isFriends && inSession ? `${members.length} skieurs` : "",

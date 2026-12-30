@@ -869,7 +869,7 @@ export function PisteMap({
       y: size.h / 2 - (y - view.cy) * view.scale,
     });
     const tryPlace = (sx: number, sy: number, w: number, h: number) => {
-      if (sx < -40 || sx > size.w + 40 || sy < 50 || sy > size.h - 70) return false;
+      if (sx < -40 || sx > size.w + 40 || sy < 50 || sy > size.h - 88) return false;
       for (const box of occupied) {
         if (Math.abs(box.x - sx) < (box.w + w) * 0.52 && Math.abs(box.y - sy) < (box.h + h) * 0.55) {
           return false;
@@ -1001,7 +1001,7 @@ export function PisteMap({
           left: 8,
           top: 122,
           right: size.w - 8,
-          bottom: size.h - (hasSelection ? Math.min(260, size.h * 0.3) : 90),
+          bottom: size.h - (hasSelection ? Math.min(260, size.h * 0.3) : 108),
         },
         boxes,
         arrows: directionArrows.map((a) => svgToScreen(a.x, a.y)),

@@ -1,16 +1,7 @@
 [data-friendly-nav] {
+  --fn-space: calc(84px + env(safe-area-inset-bottom));
   --fn-shift: calc(var(--fn-space) - 66px);
 }
-[data-friendly-nav="a"] {
-  --fn-space: calc(84px + env(safe-area-inset-bottom));
-}
-[data-friendly-nav="b"] {
-  --fn-space: calc(106px + env(safe-area-inset-bottom));
-}
-[data-friendly-nav="c"] {
-  --fn-space: calc(92px + env(safe-area-inset-bottom));
-}
-
 [data-friendly-nav] .fn-sheets {
   bottom: var(--fn-space);
 }
@@ -33,18 +24,25 @@
 }
 .fn-surface {
   position: relative;
-  max-width: 512px;
-  margin-inline: auto;
   pointer-events: auto;
+  background: #fff;
+  border-radius: 28px 28px 0 0;
+  padding: 7px 7px calc(7px + env(safe-area-inset-bottom));
+  box-shadow:
+    0 -6px 24px rgb(11 31 58 / 0.13),
+    0 0 0 1px rgb(11 31 58 / 0.05);
 }
 .fn-grid {
   position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 512px;
+  margin: auto;
+  gap: 5px;
+  height: 70px;
 }
 .fn-tab {
   --fn-color: #0b1f3a;
-  --fn-detail: #ffffff;
   position: relative;
   min-width: 0;
   min-height: 56px;
@@ -68,7 +66,6 @@
 .fn-sortie {
   --fn-color: #cc2459;
 }
-
 .fn-content {
   display: flex;
   flex-direction: column;
@@ -76,6 +73,7 @@
   justify-content: center;
   gap: 3px;
   height: 100%;
+  border-radius: 22px;
   transition:
     transform 140ms ease,
     background-color 180ms ease;
@@ -102,6 +100,8 @@
   width: 28px;
   height: 28px;
   overflow: visible;
+  fill: currentColor;
+  fill-opacity: 0.18;
 }
 .fn-label {
   display: flex;
@@ -113,10 +113,21 @@
   font-weight: 650;
   white-space: nowrap;
 }
+.is-active.fn-tab {
+  color: #fff;
+}
+.is-active .fn-content {
+  background: var(--fn-color);
+  box-shadow:
+    0 4px 10px color-mix(in srgb, var(--fn-color) 26%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
 .is-active .fn-label {
   font-weight: 750;
 }
-
+.is-active .fn-svg {
+  fill-opacity: 0.3;
+}
 .fn-count {
   display: inline-flex;
   align-items: center;
@@ -130,6 +141,10 @@
   font-size: 11.5px;
   line-height: 1;
   font-weight: 750;
+}
+.is-active .fn-count {
+  background: #fff;
+  color: var(--fn-color);
 }
 .fn-unread {
   position: absolute;
@@ -149,7 +164,9 @@
   font-size: 11px;
   line-height: 1;
   font-weight: 800;
-  box-shadow: 0 1px 4px rgb(11 31 58 / 0.18);
+  box-shadow:
+    0 0 0 0.5px rgb(11 31 58 / 0.08),
+    0 1px 4px rgb(11 31 58 / 0.18);
 }
 .fn-recording {
   position: absolute;
@@ -160,7 +177,7 @@
   place-items: center;
   width: 15px;
   height: 15px;
-  border: 2.5px solid var(--fn-detail);
+  border: 2.5px solid #fff;
   border-radius: 50%;
   background: #ef233c;
 }
@@ -171,88 +188,9 @@
   border-radius: 50%;
   background: #ef233c;
 }
-
-/* A — colorful pills */
-.fn-a .fn-surface {
-  max-width: none;
-  background: #fff;
-  border-radius: 28px 28px 0 0;
-  padding: 7px 7px calc(7px + env(safe-area-inset-bottom));
-  box-shadow:
-    0 -6px 24px rgb(11 31 58 / 0.13),
-    0 0 0 1px rgb(11 31 58 / 0.05);
-}
-.fn-a .fn-grid {
-  max-width: 512px;
-  margin: auto;
-  gap: 5px;
-  height: 70px;
-}
-.fn-a .fn-content {
-  border-radius: 22px;
-}
-.fn-a .is-active {
-  --fn-detail: var(--fn-color);
-  color: #fff;
-}
-.fn-a .is-active .fn-content {
-  background: var(--fn-color);
-  box-shadow:
-    0 4px 10px color-mix(in srgb, var(--fn-color) 26%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 0.18);
-}
-.fn-a .is-active .fn-count {
-  background: #fff;
-  color: var(--fn-color);
-}
-.fn-a .is-active .fn-unread {
-  border-color: #fff;
-}
-
-/* B — avatars and raised bubble */
-.fn-b {
-  padding: 0 8px calc(8px + env(safe-area-inset-bottom));
-}
-.fn-b .fn-surface {
-  height: 72px;
-  background: #fff;
-  border-radius: 30px 30px 26px 26px;
-  box-shadow:
-    0 8px 28px rgb(11 31 58 / 0.2),
-    0 2px 6px rgb(11 31 58 / 0.08),
-    0 0 0 1px rgb(11 31 58 / 0.07);
-}
-.fn-b .fn-grid {
-  height: 100%;
-  padding: 0 5px;
-}
-.fn-b .fn-tab {
-  color: #243d5c;
-}
-.fn-b .fn-content {
-  gap: 3px;
-}
-.fn-b .is-active {
-  color: #0276ad;
-  --fn-detail: #0276ad;
-}
-.fn-b .is-active .fn-icon {
-  width: 54px;
-  height: 54px;
-  margin-top: -34px;
-  margin-bottom: 0;
-  border-radius: 999px;
-  background: linear-gradient(160deg, #088bc4, #026d9f);
-  color: #fff;
-  border: 4px solid #fff;
-  box-shadow: 0 5px 12px rgb(2 109 159 / 0.3);
-  animation: fn-pop 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both;
-}
-.fn-b .is-active .fn-has-avatars {
+.fn-has-avatars {
+  --fn-avatar-size: 34px;
   width: auto;
-  padding-inline: 7px;
-  background: linear-gradient(160deg, #fff4e8, #ffe2c8);
-  box-shadow: 0 5px 12px rgb(11 31 58 / 0.18);
 }
 .fn-avatars {
   display: flex;
@@ -266,175 +204,62 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 36px;
-  height: 36px;
+  box-sizing: border-box;
+  width: var(--fn-avatar-size);
+  height: var(--fn-avatar-size);
   border: 2px solid #fff;
   border-radius: 50%;
   background: #fff0e3;
-  box-shadow: 0 1px 4px rgb(11 31 58 / 0.15);
+  box-shadow: 0 1px 4px rgb(11 31 58 / 0.18);
 }
 .fn-avatar + .fn-avatar {
-  margin-left: -11px;
+  margin-left: -9px;
 }
 .fn-avatar svg {
   display: block;
   width: 100%;
   height: 100%;
 }
+.is-active .fn-avatar {
+  box-shadow: 0 2px 5px rgb(92 33 5 / 0.28);
+}
 .fn-initial {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 750;
   color: #0b1f3a;
 }
-.fn-b .fn-has-avatars {
-  width: auto;
-  height: 36px;
-}
-.fn-b .is-active .fn-has-avatars {
-  height: 54px;
-}
-.fn-b .is-active .fn-avatar {
-  width: 39px;
-  height: 39px;
-}
-.fn-b .fn-has-avatars .fn-unread {
-  right: -10px;
-  top: -7px;
-}
-.fn-b .is-active .fn-has-avatars .fn-unread {
-  right: -3px;
+.fn-has-avatars .fn-unread {
+  right: -12px;
   top: -5px;
 }
-.fn-b .fn-recording {
-  top: -5px;
-  right: -9px;
-  width: 16px;
-  height: 16px;
-  border-color: #fff;
+.fn-has-avatars:has([data-count="3"]) {
+  --fn-avatar-size: 31px;
 }
-.fn-b .is-active .fn-recording {
-  top: -1px;
-  right: -1px;
-}
-.fn-b .fn-recording::before {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  border: 2px solid #ef233c;
-  animation: fn-pulse 2s ease-out infinite;
-}
-.fn-b .fn-count {
-  background: #e0f2fe;
-  color: #075985;
-}
-
-/* C — floating navy capsule */
-.fn-c {
-  padding: 0 12px calc(12px + env(safe-area-inset-bottom));
-}
-.fn-c .fn-surface {
-  height: 76px;
-  padding: 6px;
-  border-radius: 999px;
-  background: linear-gradient(145deg, #102b4d, #0b1f3a 60%);
-  box-shadow:
-    0 10px 28px rgb(3 15 33 / 0.32),
-    0 2px 6px rgb(3 15 33 / 0.16),
-    0 0 0 1.5px rgb(255 255 255 / 0.88),
-    inset 0 1px 0 rgb(255 255 255 / 0.12);
-}
-.fn-c .fn-grid {
-  height: 100%;
-}
-.fn-slider {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  width: calc((100% - 12px) / 4);
-  height: calc(100% - 12px);
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: 0 3px 8px rgb(0 0 0 / 0.16);
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
-  pointer-events: none;
-}
-.fn-c .fn-tab {
-  color: #fff;
-  --fn-detail: #0b1f3a;
-  transition: color 180ms ease;
-}
-.fn-c .fn-content {
-  gap: 1px;
-  border-radius: 999px;
-}
-.fn-c .fn-icon {
-  height: 27px;
-}
-.fn-c .fn-svg {
-  width: 26px;
-  height: 26px;
-  stroke-width: 2;
-}
-.fn-c .is-active {
-  color: #0b1f3a;
-  --fn-detail: #fff;
-}
-.fn-c .fn-unread {
-  border-color: #0b1f3a;
-}
-.fn-c .is-active .fn-unread {
-  border-color: #fff;
-}
-.fn-c .fn-recording {
-  border-color: #0b1f3a;
-}
-.fn-c .is-active .fn-recording {
-  border-color: #fff;
-}
-.fn-c .fn-count {
-  background: #ffedd5;
-  color: #9a3412;
-}
-.fn-c .is-active .fn-count {
-  background: #ffedd5;
-  color: #9a3412;
-}
-
-@keyframes fn-pop {
-  from {
-    transform: translateY(8px) scale(0.86);
-    opacity: 0.6;
-  }
-  to {
-    transform: translateY(0) scale(1);
-    opacity: 1;
-  }
-}
-@keyframes fn-pulse {
-  0% {
-    transform: scale(0.8);
-    opacity: 0.85;
-  }
-  75%,
-  100% {
-    transform: scale(1.8);
-    opacity: 0;
-  }
+.fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
+  margin-left: -12px;
 }
 
 @media (max-width: 374px) {
   .fn-label {
     font-size: 12.5px;
   }
-  .fn-c {
-    padding-inline: 8px;
-  }
-  .fn-b {
-    padding-inline: 6px;
+  .fn-has-avatars {
+    --fn-avatar-size: 31px;
   }
   .fn-avatar + .fn-avatar {
-    margin-left: -15px;
+    margin-left: -10px;
+  }
+  .fn-has-avatars:has([data-count="3"]) {
+    --fn-avatar-size: 28px;
+  }
+  .fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
+    margin-left: -13px;
+  }
+  .fn-has-avatars .fn-unread {
+    right: -8px;
+  }
+  .fn-amis .fn-label {
+    gap: 2px;
   }
 }
 
@@ -446,80 +271,17 @@
   }
 }
 
-/* Familiar icons with rounded, heavier strokes and soft fills. */
-.fn-a .fn-svg {
-  fill: currentColor;
-  fill-opacity: 0.18;
-}
-.fn-a .is-active .fn-svg {
-  fill-opacity: 0.24;
-}
-.fn-b .is-active .fn-svg,
-.fn-c .is-active .fn-svg {
-  fill: currentColor;
-  fill-opacity: 0.2;
-}
-
-.fn-b .fn-content {
-  justify-content: flex-end;
-  padding-bottom: 7px;
-}
-.fn-b .is-active .fn-icon,
-.fn-b .is-active .fn-has-avatars {
-  position: absolute;
-  left: 50%;
-  bottom: 38px;
-  translate: -50% 0;
-  margin: 0;
-  width: 52px;
-  height: 52px;
-}
-.fn-b .is-active .fn-has-avatars {
-  width: max-content;
-  padding-inline: 6px;
-}
-
-/* Bring the selected label closer to its raised bubble. */
-.fn-b .is-active .fn-label {
-  transform: translateY(-5px);
-}
-
-/* Keep every icon recognizable beneath its translucent fill. */
-.fn-a .is-active .fn-svg {
-  fill-opacity: 0.3;
-}
-
-/* Three faces remain within their tab, including on narrower phones. */
-.fn-avatars[data-count="3"] .fn-avatar,
-.fn-b .is-active .fn-avatars[data-count="3"] .fn-avatar {
-  width: 31px;
-  height: 31px;
-}
-.fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
-  margin-left: -13px;
-}
-.fn-b .is-active .fn-has-avatars:has([data-count="3"]) {
-  padding-inline: 2px;
-}
-
-/* A small white ring keeps the recording dot visible on the pink tab. */
-.fn-a .is-active .fn-recording {
-  border-color: #fff;
-}
-
-@media (max-width: 374px) {
-  .fn-avatars[data-count="3"] .fn-avatar,
-  .fn-b .is-active .fn-avatars[data-count="3"] .fn-avatar {
-    width: 28px;
-    height: 28px;
+/* Very narrow phones: keep even a wide unread badge inside the orange pill. */
+@media (max-width: 339px) {
+  .fn-has-avatars:has(.fn-unread):has([data-count="3"]) .fn-avatars {
+    transform: translateX(-4px);
   }
-  .fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
-    margin-left: -12px;
+  .fn-has-avatars:has([data-count="3"]) {
+    --fn-avatar-size: 27px;
   }
-  .fn-b .is-active .fn-has-avatars:has([data-count="3"]) .fn-unread {
-    right: -5px;
-  }
-  .fn-c .fn-slider {
-    border-radius: 26px;
+  .fn-has-avatars .fn-unread {
+    right: -3px;
+    top: -7px;
+    padding-inline: 3px;
   }
 }
