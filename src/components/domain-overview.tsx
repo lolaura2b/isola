@@ -253,7 +253,7 @@ export function DomainOverview({
                   </span>
                 )}
                 <RefreshCw
-                  className={`size-3 text-slate-400 ${spinning ? "animate-spin motion-reduce:animate-none" : ""}`}
+                  className={`size-3.5 ${spinning ? "animate-spin text-sky-500" : "text-slate-400"}`}
                   aria-hidden="true"
                 />
               </span>

@@ -6400,6 +6400,171 @@ function renderScripts(scripts) {
 		key: `tsr-scripts-${asset.tag}-${i}`
 	})) });
 }
+// node_modules/react-dom/cjs/react-dom.production.js
+/**
+* @license React
+* react-dom.production.js
+*
+* Copyright (c) Meta Platforms, Inc. and affiliates.
+*
+* This source code is licensed under the MIT license found in the
+* LICENSE file in the root directory of this source tree.
+*/
+var require_react_dom_production = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var React = require_react();
+	function formatProdErrorMessage(code) {
+		var url = "https://react.dev/errors/" + code;
+		if (1 < arguments.length) {
+			url += "?args[]=" + encodeURIComponent(arguments[1]);
+			for (var i = 2; i < arguments.length; i++) url += "&args[]=" + encodeURIComponent(arguments[i]);
+		}
+		return "Minified React error #" + code + "; visit " + url + " for the full message or use the non-minified dev environment for full errors and additional helpful warnings.";
+	}
+	function noop() {}
+	var Internals = {
+		d: {
+			f: noop,
+			r: function() {
+				throw Error(formatProdErrorMessage(522));
+			},
+			D: noop,
+			C: noop,
+			L: noop,
+			m: noop,
+			X: noop,
+			S: noop,
+			M: noop
+		},
+		p: 0,
+		findDOMNode: null
+	};
+	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
+	var REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable");
+	var REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key");
+	function createPortal$1(children, containerInfo, implementation) {
+		var key = 3 < arguments.length && void 0 !== arguments[3] ? arguments[3] : null;
+		return {
+			$$typeof: REACT_PORTAL_TYPE,
+			key: null == key ? null : key === REACT_OPTIMISTIC_KEY ? REACT_OPTIMISTIC_KEY : "" + key,
+			children,
+			containerInfo,
+			implementation
+		};
+	}
+	var ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+	function getCrossOriginStringAs(as, input) {
+		if ("font" === as) return "";
+		if ("string" === typeof input) return "use-credentials" === input ? input : "";
+	}
+	exports.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = Internals;
+	exports.browser = function(reason) {
+		return {
+			$$typeof: REACT_RECOVERABLE_TYPE,
+			_reason: reason
+		};
+	};
+	exports.createPortal = function(children, container) {
+		var key = 2 < arguments.length && void 0 !== arguments[2] ? arguments[2] : null;
+		if (!container || 1 !== container.nodeType && 9 !== container.nodeType && 11 !== container.nodeType) throw Error(formatProdErrorMessage(299));
+		return createPortal$1(children, container, null, key);
+	};
+	exports.flushSync = function(fn) {
+		var previousTransition = ReactSharedInternals.T, previousUpdatePriority = Internals.p;
+		try {
+			if (ReactSharedInternals.T = null, Internals.p = 2, fn) return fn();
+		} finally {
+			ReactSharedInternals.T = previousTransition, Internals.p = previousUpdatePriority, Internals.d.f();
+		}
+	};
+	exports.preconnect = function(href, options) {
+		"string" === typeof href && (options ? (options = options.crossOrigin, options = "string" === typeof options ? "use-credentials" === options ? options : "" : void 0) : options = null, Internals.d.C(href, options));
+	};
+	exports.prefetchDNS = function(href) {
+		"string" === typeof href && Internals.d.D(href);
+	};
+	exports.preinit = function(href, options) {
+		if ("string" === typeof href && options && "string" === typeof options.as) {
+			var as = options.as, crossOrigin = getCrossOriginStringAs(as, options.crossOrigin), integrity = "string" === typeof options.integrity ? options.integrity : void 0, fetchPriority = "string" === typeof options.fetchPriority ? options.fetchPriority : void 0;
+			"style" === as ? Internals.d.S(href, "string" === typeof options.precedence ? options.precedence : void 0, {
+				crossOrigin,
+				integrity,
+				fetchPriority
+			}) : "script" === as && Internals.d.X(href, {
+				crossOrigin,
+				integrity,
+				fetchPriority,
+				nonce: "string" === typeof options.nonce ? options.nonce : void 0
+			});
+		}
+	};
+	exports.preinitModule = function(href, options) {
+		if ("string" === typeof href) if ("object" === typeof options && null !== options) {
+			if (null == options.as || "script" === options.as) {
+				var crossOrigin = getCrossOriginStringAs(options.as, options.crossOrigin);
+				Internals.d.M(href, {
+					crossOrigin,
+					integrity: "string" === typeof options.integrity ? options.integrity : void 0,
+					nonce: "string" === typeof options.nonce ? options.nonce : void 0,
+					fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0
+				});
+			}
+		} else options ?? Internals.d.M(href);
+	};
+	exports.preload = function(href, options) {
+		if ("string" === typeof href && "object" === typeof options && null !== options && "string" === typeof options.as) {
+			var as = options.as, crossOrigin = getCrossOriginStringAs(as, options.crossOrigin);
+			Internals.d.L(href, as, {
+				crossOrigin,
+				integrity: "string" === typeof options.integrity ? options.integrity : void 0,
+				nonce: "string" === typeof options.nonce ? options.nonce : void 0,
+				type: "string" === typeof options.type ? options.type : void 0,
+				fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0,
+				referrerPolicy: "string" === typeof options.referrerPolicy ? options.referrerPolicy : void 0,
+				imageSrcSet: "string" === typeof options.imageSrcSet ? options.imageSrcSet : void 0,
+				imageSizes: "string" === typeof options.imageSizes ? options.imageSizes : void 0,
+				media: "string" === typeof options.media ? options.media : void 0
+			});
+		}
+	};
+	exports.preloadModule = function(href, options) {
+		if ("string" === typeof href) if (options) {
+			var crossOrigin = getCrossOriginStringAs(options.as, options.crossOrigin);
+			Internals.d.m(href, {
+				as: "string" === typeof options.as && "script" !== options.as ? options.as : void 0,
+				crossOrigin,
+				integrity: "string" === typeof options.integrity ? options.integrity : void 0,
+				nonce: "string" === typeof options.nonce ? options.nonce : void 0,
+				fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0
+			});
+		} else Internals.d.m(href);
+	};
+	exports.requestFormReset = function(form) {
+		Internals.d.r(form);
+	};
+	exports.unstable_batchedUpdates = function(fn, a) {
+		return fn(a);
+	};
+	exports.useFormState = function(action, initialState, permalink) {
+		return ReactSharedInternals.H.useFormState(action, initialState, permalink);
+	};
+	exports.useFormStatus = function() {
+		return ReactSharedInternals.H.useHostTransitionStatus();
+	};
+	exports.version = "19.3.1";
+}));
+// node_modules/react-dom/index.js
+var require_react_dom = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	function checkDCE() {
+		if (typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ === "undefined" || typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.checkDCE !== "function") return;
+		try {
+			__REACT_DEVTOOLS_GLOBAL_HOOK__.checkDCE(checkDCE);
+		} catch (err) {
+			console.error(err);
+		}
+	}
+	checkDCE();
+	module.exports = require_react_dom_production();
+}));
 // node_modules/@tanstack/router-core/dist/esm/ssr/tsrScript.js
 var tsrScript_default = "self.$_TSR={h(){this.hydrated=!0,this.c()},e(){this.streamEnded=!0,this.c()},c(){this.hydrated&&this.streamEnded&&(delete self.$_TSR,delete self.$R.tsr)},p(e){this.initialized?e():this.buffer.push(e)},buffer:[]}";
 // node_modules/@tanstack/router-core/dist/esm/ssr/constants.js
@@ -7422,171 +7587,6 @@ function makeMergeStream(serverSsr, reader, hydrationOutput, opts) {
 	disarmLifecycle = armStreamLifecycle(serverSsr, opts, () => terminal, terminate);
 	return stream;
 }
-// node_modules/react-dom/cjs/react-dom.production.js
-/**
-* @license React
-* react-dom.production.js
-*
-* Copyright (c) Meta Platforms, Inc. and affiliates.
-*
-* This source code is licensed under the MIT license found in the
-* LICENSE file in the root directory of this source tree.
-*/
-var require_react_dom_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var React = require_react();
-	function formatProdErrorMessage(code) {
-		var url = "https://react.dev/errors/" + code;
-		if (1 < arguments.length) {
-			url += "?args[]=" + encodeURIComponent(arguments[1]);
-			for (var i = 2; i < arguments.length; i++) url += "&args[]=" + encodeURIComponent(arguments[i]);
-		}
-		return "Minified React error #" + code + "; visit " + url + " for the full message or use the non-minified dev environment for full errors and additional helpful warnings.";
-	}
-	function noop() {}
-	var Internals = {
-		d: {
-			f: noop,
-			r: function() {
-				throw Error(formatProdErrorMessage(522));
-			},
-			D: noop,
-			C: noop,
-			L: noop,
-			m: noop,
-			X: noop,
-			S: noop,
-			M: noop
-		},
-		p: 0,
-		findDOMNode: null
-	};
-	var REACT_PORTAL_TYPE = Symbol.for("react.portal");
-	var REACT_RECOVERABLE_TYPE = Symbol.for("react.recoverable");
-	var REACT_OPTIMISTIC_KEY = Symbol.for("react.optimistic_key");
-	function createPortal$1(children, containerInfo, implementation) {
-		var key = 3 < arguments.length && void 0 !== arguments[3] ? arguments[3] : null;
-		return {
-			$$typeof: REACT_PORTAL_TYPE,
-			key: null == key ? null : key === REACT_OPTIMISTIC_KEY ? REACT_OPTIMISTIC_KEY : "" + key,
-			children,
-			containerInfo,
-			implementation
-		};
-	}
-	var ReactSharedInternals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-	function getCrossOriginStringAs(as, input) {
-		if ("font" === as) return "";
-		if ("string" === typeof input) return "use-credentials" === input ? input : "";
-	}
-	exports.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = Internals;
-	exports.browser = function(reason) {
-		return {
-			$$typeof: REACT_RECOVERABLE_TYPE,
-			_reason: reason
-		};
-	};
-	exports.createPortal = function(children, container) {
-		var key = 2 < arguments.length && void 0 !== arguments[2] ? arguments[2] : null;
-		if (!container || 1 !== container.nodeType && 9 !== container.nodeType && 11 !== container.nodeType) throw Error(formatProdErrorMessage(299));
-		return createPortal$1(children, container, null, key);
-	};
-	exports.flushSync = function(fn) {
-		var previousTransition = ReactSharedInternals.T, previousUpdatePriority = Internals.p;
-		try {
-			if (ReactSharedInternals.T = null, Internals.p = 2, fn) return fn();
-		} finally {
-			ReactSharedInternals.T = previousTransition, Internals.p = previousUpdatePriority, Internals.d.f();
-		}
-	};
-	exports.preconnect = function(href, options) {
-		"string" === typeof href && (options ? (options = options.crossOrigin, options = "string" === typeof options ? "use-credentials" === options ? options : "" : void 0) : options = null, Internals.d.C(href, options));
-	};
-	exports.prefetchDNS = function(href) {
-		"string" === typeof href && Internals.d.D(href);
-	};
-	exports.preinit = function(href, options) {
-		if ("string" === typeof href && options && "string" === typeof options.as) {
-			var as = options.as, crossOrigin = getCrossOriginStringAs(as, options.crossOrigin), integrity = "string" === typeof options.integrity ? options.integrity : void 0, fetchPriority = "string" === typeof options.fetchPriority ? options.fetchPriority : void 0;
-			"style" === as ? Internals.d.S(href, "string" === typeof options.precedence ? options.precedence : void 0, {
-				crossOrigin,
-				integrity,
-				fetchPriority
-			}) : "script" === as && Internals.d.X(href, {
-				crossOrigin,
-				integrity,
-				fetchPriority,
-				nonce: "string" === typeof options.nonce ? options.nonce : void 0
-			});
-		}
-	};
-	exports.preinitModule = function(href, options) {
-		if ("string" === typeof href) if ("object" === typeof options && null !== options) {
-			if (null == options.as || "script" === options.as) {
-				var crossOrigin = getCrossOriginStringAs(options.as, options.crossOrigin);
-				Internals.d.M(href, {
-					crossOrigin,
-					integrity: "string" === typeof options.integrity ? options.integrity : void 0,
-					nonce: "string" === typeof options.nonce ? options.nonce : void 0,
-					fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0
-				});
-			}
-		} else options ?? Internals.d.M(href);
-	};
-	exports.preload = function(href, options) {
-		if ("string" === typeof href && "object" === typeof options && null !== options && "string" === typeof options.as) {
-			var as = options.as, crossOrigin = getCrossOriginStringAs(as, options.crossOrigin);
-			Internals.d.L(href, as, {
-				crossOrigin,
-				integrity: "string" === typeof options.integrity ? options.integrity : void 0,
-				nonce: "string" === typeof options.nonce ? options.nonce : void 0,
-				type: "string" === typeof options.type ? options.type : void 0,
-				fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0,
-				referrerPolicy: "string" === typeof options.referrerPolicy ? options.referrerPolicy : void 0,
-				imageSrcSet: "string" === typeof options.imageSrcSet ? options.imageSrcSet : void 0,
-				imageSizes: "string" === typeof options.imageSizes ? options.imageSizes : void 0,
-				media: "string" === typeof options.media ? options.media : void 0
-			});
-		}
-	};
-	exports.preloadModule = function(href, options) {
-		if ("string" === typeof href) if (options) {
-			var crossOrigin = getCrossOriginStringAs(options.as, options.crossOrigin);
-			Internals.d.m(href, {
-				as: "string" === typeof options.as && "script" !== options.as ? options.as : void 0,
-				crossOrigin,
-				integrity: "string" === typeof options.integrity ? options.integrity : void 0,
-				nonce: "string" === typeof options.nonce ? options.nonce : void 0,
-				fetchPriority: "string" === typeof options.fetchPriority ? options.fetchPriority : void 0
-			});
-		} else Internals.d.m(href);
-	};
-	exports.requestFormReset = function(form) {
-		Internals.d.r(form);
-	};
-	exports.unstable_batchedUpdates = function(fn, a) {
-		return fn(a);
-	};
-	exports.useFormState = function(action, initialState, permalink) {
-		return ReactSharedInternals.H.useFormState(action, initialState, permalink);
-	};
-	exports.useFormStatus = function() {
-		return ReactSharedInternals.H.useHostTransitionStatus();
-	};
-	exports.version = "19.3.1";
-}));
-// node_modules/react-dom/index.js
-var require_react_dom = /* @__PURE__ */ __commonJSMin(((exports, module) => {
-	function checkDCE() {
-		if (typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ === "undefined" || typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.checkDCE !== "function") return;
-		try {
-			__REACT_DEVTOOLS_GLOBAL_HOOK__.checkDCE(checkDCE);
-		} catch (err) {
-			console.error(err);
-		}
-	}
-	checkDCE();
-	module.exports = require_react_dom_production();
-}));
 // node_modules/react-dom/cjs/react-dom-server-legacy.node.production.js
 /**
 * @license React
@@ -16386,4 +16386,4 @@ var renderRouterToStream = async ({ request, router, responseHeaders, children }
 		throw error;
 	}
 };
-export { SerovalPluginValidationError as $, REFERENCES_KEY as A, getStylesheetHref as At, SYM_ASYNC_ITERATOR as B, isPromise as Bt, CONSTANT_STRING as C, resolvePlugins as Ct, INV_SYMBOL_REF as D, createInlineCssPlaceholderAsset as Dt, ERROR_CONSTRUCTOR_STRING as E, streamToAsyncIterable as Et, SERIALIZED_PROMISE_FAILURE as F, dehydrateSsrMatchId as Ft, SerovalConflictedNodeIdError as G, SYM_ITERATOR as H, isRedirect as Ht, SERIALIZED_PROMISE_SUCCESS as I, createSieveCache as It, SerovalError as J, SerovalDepthLimitError as K, SERIALIZED_STREAM_CONSTRUCTOR as L, invariant as Lt, SERIALIZED_ASYNC_ITERATOR_CONSTRUCTOR as M, resolveManifestCssLink as Mt, SERIALIZED_ITERATOR_CONSTRUCTOR as N, waitForReason as Nt, OpaqueReference as O, createInlineCssStyleAsset as Ot, SERIALIZED_PROMISE_CONSTRUCTOR as P, _getRenderedMatches as Pt, SerovalParserError as Q, SYMBOL_REF as R, decodePath as Rt, BIG_INT_TYPED_ARRAY_CONSTRUCTOR_STRING as S, isWellKnownSymbol as St, ERROR_CONSTRUCTOR as T, serializeString as Tt, SYM_TO_STRING_TAG as U, isNotFound as Ut, SYM_IS_CONCAT_SPREADABLE as V, rootRouteId as Vt, SerovalBase64LimitError as W, require_react as Wt, SerovalMissingInstanceError as X, SerovalMalformedNodeError as Y, SerovalMissingPluginError as Z, createRootRoute as _, getReferenceID as _t, isSsrResponse as a, TEMPORAL_TYPE_NAME as at, ARRAY_BUFFER_CONSTRUCTOR as b, isSequence as bt, createHydrationScripts as c, createPlugin as ct, HeadContent as d, createStream as dt, SerovalSerializationError as et, RouterProvider as f, deserializeString as ft, createFileRoute as g, getReference as gt, lazyRouteComponent as h, getProdMessage as ht, disposeSsrResponse as i, Stream as it, SERIALIZED_ARRAY_BUFFER_CONSTRUCTOR as j, resolveManifestAssetLink as jt, PROMISE_CONSTRUCTOR as k, getScriptPreloadAttrs as kt, GLOBAL_TSR as l, createSequence as lt, Outlet as m, getPlainObjectPlugins as mt, bindSsrResponseToRequest as n, SerovalUnsupportedNodeError as nt, normalizeSsrResponse as o, TYPED_ARRAY_CONSTRUCTOR as ot, createRouter as p, getBigIntTypedArrayTag as pt, SerovalDeserializationError as q, defineHandlerCallback as r, SerovalUnsupportedTypeError as rt, stripSsrResponseBody as s, TYPED_ARRAY_CONSTRUCTOR_STRING as st, renderRouterToStream as t, SerovalStreamOutputError as tt, Scripts as u, createSequenceFromIterable as ut, useRouter as v, getTypedArrayTag as vt, CONSTANT_VAL as w, sequenceToIterator as wt, BIG_INT_TYPED_ARRAY_CONSTRUCTOR as x, isStream as xt, require_jsx_runtime as y, isLiveStream as yt, SYMBOL_STRING as z, isDangerousProtocol as zt };
+export { SerovalParserError as $, PROMISE_CONSTRUCTOR as A, getScriptPreloadAttrs as At, SYMBOL_STRING as B, isDangerousProtocol as Bt, BIG_INT_TYPED_ARRAY_CONSTRUCTOR_STRING as C, isWellKnownSymbol as Ct, ERROR_CONSTRUCTOR_STRING as D, streamToAsyncIterable as Dt, ERROR_CONSTRUCTOR as E, serializeString as Et, SERIALIZED_PROMISE_CONSTRUCTOR as F, _getRenderedMatches as Ft, SerovalBase64LimitError as G, require_react as Gt, SYM_IS_CONCAT_SPREADABLE as H, rootRouteId as Ht, SERIALIZED_PROMISE_FAILURE as I, dehydrateSsrMatchId as It, SerovalDeserializationError as J, SerovalConflictedNodeIdError as K, SERIALIZED_PROMISE_SUCCESS as L, createSieveCache as Lt, SERIALIZED_ARRAY_BUFFER_CONSTRUCTOR as M, resolveManifestAssetLink as Mt, SERIALIZED_ASYNC_ITERATOR_CONSTRUCTOR as N, resolveManifestCssLink as Nt, INV_SYMBOL_REF as O, createInlineCssPlaceholderAsset as Ot, SERIALIZED_ITERATOR_CONSTRUCTOR as P, waitForReason as Pt, SerovalMissingPluginError as Q, SERIALIZED_STREAM_CONSTRUCTOR as R, invariant as Rt, BIG_INT_TYPED_ARRAY_CONSTRUCTOR as S, isStream as St, CONSTANT_VAL as T, sequenceToIterator as Tt, SYM_ITERATOR as U, isRedirect as Ut, SYM_ASYNC_ITERATOR as V, isPromise as Vt, SYM_TO_STRING_TAG as W, isNotFound as Wt, SerovalMalformedNodeError as X, SerovalError as Y, SerovalMissingInstanceError as Z, createFileRoute as _, getReference as _t, isSsrResponse as a, Stream as at, require_jsx_runtime as b, isLiveStream as bt, createHydrationScripts as c, TYPED_ARRAY_CONSTRUCTOR_STRING as ct, Scripts as d, createSequenceFromIterable as dt, SerovalPluginValidationError as et, HeadContent as f, createStream as ft, lazyRouteComponent as g, getProdMessage as gt, Outlet as h, getPlainObjectPlugins as ht, disposeSsrResponse as i, SerovalUnsupportedTypeError as it, REFERENCES_KEY as j, getStylesheetHref as jt, OpaqueReference as k, createInlineCssStyleAsset as kt, GLOBAL_TSR as l, createPlugin as lt, createRouter as m, getBigIntTypedArrayTag as mt, bindSsrResponseToRequest as n, SerovalStreamOutputError as nt, normalizeSsrResponse as o, TEMPORAL_TYPE_NAME as ot, RouterProvider as p, deserializeString as pt, SerovalDepthLimitError as q, defineHandlerCallback as r, SerovalUnsupportedNodeError as rt, stripSsrResponseBody as s, TYPED_ARRAY_CONSTRUCTOR as st, renderRouterToStream as t, SerovalSerializationError as tt, require_react_dom as u, createSequence as ut, createRootRoute as v, getReferenceID as vt, CONSTANT_STRING as w, resolvePlugins as wt, ARRAY_BUFFER_CONSTRUCTOR as x, isSequence as xt, useRouter as y, getTypedArrayTag as yt, SYMBOL_REF as z, decodePath as zt };
