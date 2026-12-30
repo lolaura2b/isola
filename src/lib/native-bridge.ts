@@ -26,6 +26,8 @@ export interface IsolaNativeApi {
   ackFixLog?: (upToSeq: number) => void;
   /** Android 1.5+: opens the Android share sheet with a PNG image (base64, no data: prefix). */
   shareImage?: (title: string, fileName: string, base64Png: string) => boolean;
+  /** Android 1.6+: opens the Android share sheet with a file (base64 content, no data: prefix). */
+  shareFile?: (fileName: string, mime: string, base64: string) => boolean;
 }
 
 declare global {

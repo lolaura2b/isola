@@ -47,6 +47,9 @@ import {
   type RecapShareMode,
 } from "@/lib/recap-share";
 import { diffLabel, liftLabel } from "@/lib/ski";
+import { buildTraceExport, traceExportJson, traceFileName } from "@/lib/trace-export";
+import { shareTraceFile, traceChoiceAvailable, traceShareMode } from "@/lib/trace-share";
+import { loadTraceDay } from "@/lib/trace-store";
 
 const PISTE_COLOR: Record<string, string> = {
   novice: "#16a34a",
@@ -61,13 +64,35 @@ const colorOf = (d: Difficulty | null) => (d && PISTE_COLOR[d]) || "#64748b";
 const dur = (ms: number) => formatDuration(ms / 1000);
 const plural = (n: number, one: string, many: string) => n + " " + (n > 1 ? many : one);
 
-function ShareRecapButton({ r, hours }: { r: OutingRecap; hours: string }) {
+function ShareRecapButton({
+  r,
+  hours,
+  day,
+  prenom,
+}: {
+  r: OutingRecap;
+  hours: string;
+  day: OutingDay;
+  prenom: string;
+}) {
   const [mode, setMode] = useState<RecapShareMode>("native-image");
   const [failed, setFailed] = useState(false);
+  const [choice, setChoice] = useState(false);
+  const [canTrace, setCanTrace] = useState(false);
   useEffect(() => {
     setMode(recapShareMode(getIsolaNative(), navigator));
-  }, []);
-  const onClick = async () => {
+    let alive = true;
+    const shareMode = traceShareMode(getIsolaNative(), navigator);
+    void loadTraceDay(day.day).then((trace) => {
+      if (!alive) return;
+      setCanTrace(traceChoiceAvailable(Boolean(trace && trace.fixes.length), shareMode));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [day.day]);
+  const shareImage = async () => {
+    setChoice(false);
     setFailed(false);
     const res = await shareRecap(r, {
       native: getIsolaNative(),
@@ -77,16 +102,56 @@ function ShareRecapButton({ r, hours }: { r: OutingRecap; hours: string }) {
     });
     if (res === "failed") setFailed(true);
   };
+  const shareTrace = async () => {
+    setChoice(false);
+    setFailed(false);
+    const trace = await loadTraceDay(day.day);
+    if (!trace) return;
+    const exp = buildTraceExport({ day, trace, prenom, now: Date.now() });
+    const file = new File([traceExportJson(exp)], traceFileName(prenom, day.day), {
+      type: "application/json",
+    });
+    await shareTraceFile(file, "Ma trace GPS", {
+      native: getIsolaNative(),
+      nav: navigator,
+      download: downloadFile,
+    });
+  };
+  const onClick = () => {
+    if (canTrace) {
+      setChoice((v) => !v);
+      return;
+    }
+    void shareImage();
+  };
   return (
     <div>
       <button
         type="button"
-        onClick={() => void onClick()}
+        onClick={onClick}
         className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#0ea5e9] text-base font-bold text-white active:scale-[0.98]"
       >
         {mode === "download" ? <Download className="size-5" /> : <Share2 className="size-5" />}
         {recapShareLabel(mode)}
       </button>
+      {choice && canTrace && (
+        <div className="mt-2 grid gap-2 rounded-2xl border border-[#d9e5f2] bg-[#f4f8fc] p-2">
+          <button
+            type="button"
+            onClick={() => void shareImage()}
+            className="flex h-12 items-center justify-center rounded-xl bg-white text-[15px] font-bold text-[#0b1f3a] active:scale-[0.98]"
+          >
+            Image du récap
+          </button>
+          <button
+            type="button"
+            onClick={() => void shareTrace()}
+            className="flex h-12 items-center justify-center rounded-xl bg-white text-[15px] font-bold text-[#0b1f3a] active:scale-[0.98]"
+          >
+            Ma trace GPS
+          </button>
+        </div>
+      )}
       {failed && (
         <div className="mt-2 rounded-2xl bg-slate-50 p-3">
           <p className="text-sm font-semibold text-slate-700">Copie ton récap ici :</p>
@@ -374,7 +439,12 @@ function RecapView({
         />
       </div>
 
-      <ShareRecapButton r={r} hours={formatClock(day.startedAt) + " – " + formatClock(end)} />
+      <ShareRecapButton
+        r={r}
+        hours={formatClock(day.startedAt) + " – " + formatClock(end)}
+        day={day}
+        prenom={selfProfile?.name ?? ""}
+      />
 
       {canReplay && (
         <button
