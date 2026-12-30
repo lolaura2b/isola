@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { OfficialTracePoint } from "../data/official-map-traces.ts";
 import {
   buildDayReplay,
+  type ReplayVisitStep,
   computeFollowViewBox,
   computeOverviewViewBox,
   formatPauseMinutes,
@@ -12,7 +13,10 @@ import {
   sampleDayReplay,
   sliceTraceToFraction,
 } from "./day-replay.ts";
-import type { OutingDay, OutingVisit } from "./outings.ts";
+import type { OutingDay, OutingVisit, TracePoint } from "./outings.ts";
+import { officialTrace } from "./official-map-snap.ts";
+import { segmentById } from "./network.ts";
+import { project } from "./geo.ts";
 
 const MIN = 60_000;
 const BASE_TS = Date.UTC(2026, 11, 30, 8, 30, 0); // 09:30 Europe/Paris
@@ -181,5 +185,208 @@ describe("day-replay timeline builder", () => {
     assert.ok(vbFollow.w > 0 && vbFollow.h > 0);
     const vbOver = computeOverviewViewBox({ minX: 1000, maxX: 1700, minY: 380, maxY: 1150 }, 412 / 915);
     assert.ok(vbOver.w >= 700);
+  });
+
+  describe("day replay: only the portion actually skied", () => {
+    const MERCANTOUR = "w23079472";
+    const SAPINS = "w23100320";
+    const CHAMOIS = "w23100298";
+    const COMBE_GROSSE = "w23079473";
+    const SIERRA = "w31348620";
+    const MARMOTTES = "w23078834";
+    const ECUREUIL = "w23100383";
+
+    type XY = { x: number; y: number };
+    const geom = (id: string): XY[] => segmentById(id)!.coords.map((c) => project(c[0], c[1]));
+    const lengthOf = (id: string) => {
+      const p = geom(id);
+      let l = 0;
+      for (let i = 1; i < p.length; i++) l += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+      return l;
+    };
+    const at = (id: string, f: number): XY => {
+      const p = geom(id);
+      const cum = [0];
+      for (let i = 1; i < p.length; i++)
+        cum.push(cum[i - 1] + Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y));
+      const t = f * cum[cum.length - 1];
+      for (let i = 1; i < p.length; i++) {
+        if (cum[i] >= t) {
+          const s = cum[i] - cum[i - 1];
+          const u = s > 0 ? (t - cum[i - 1]) / s : 0;
+          return {
+            x: p[i - 1].x + (p[i].x - p[i - 1].x) * u,
+            y: p[i - 1].y + (p[i].y - p[i - 1].y) * u,
+          };
+        }
+      }
+      return p[p.length - 1];
+    };
+    let seed = 11;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const sample = (id: string, f0: number, f1: number): XY[] => {
+      const n = Math.max(1, Math.round((Math.abs(f1 - f0) * lengthOf(id)) / 30));
+      const out: XY[] = [];
+      for (let k = 0; k <= n; k++) {
+        const q = at(id, f0 + ((f1 - f0) * k) / n);
+        out.push({ x: q.x + (rnd() - 0.5) * 8, y: q.y + (rnd() - 0.5) * 8 });
+      }
+      return out;
+    };
+    /** Same recording rules as the app: >= 30 m between points, halved when too long. */
+    const record = (pts: XY[], max = 360): TracePoint[] => {
+      let t: TracePoint[] = [];
+      for (const p of pts) {
+        const x = Math.round(p.x);
+        const y = Math.round(p.y);
+        const last = t[t.length - 1];
+        if (last && Math.hypot(last[0] - x, last[1] - y) < 30) continue;
+        t.push([x, y]);
+      }
+      while (t.length > max) t = t.filter((q, i) => i % 2 === 0 || i === t.length - 1);
+      return t;
+    };
+    const visit = (
+      segId: string,
+      kind: "piste" | "lift",
+      startMin: number,
+      endMin: number,
+      distanceM: number,
+    ): OutingVisit => {
+      const seg = segmentById(segId)!;
+      return {
+        segId,
+        kind,
+        name: seg.name,
+        difficulty: seg.difficulty,
+        aerialway: seg.aerialway,
+        startedAt: BASE_TS + startMin * MIN,
+        endedAt: BASE_TS + endMin * MIN,
+        distanceM,
+      };
+    };
+
+    // Mercantour, Sapins down to Chamois, Chamois joined at 60% down to the bottom,
+    // Combe Grosse up, Sierra down.
+    const joinedVisits = () => [
+      visit(MERCANTOUR, "lift", 0, 8, 1500),
+      visit(SAPINS, "piste", 9, 13, 850),
+      visit(CHAMOIS, "piste", 13, 18, 0.4 * lengthOf(CHAMOIS)),
+      visit(COMBE_GROSSE, "lift", 19, 25, 1100),
+      visit(SIERRA, "piste", 26, 33, 1800),
+    ];
+    const joinedPts = () => [
+      ...sample(MERCANTOUR, 0, 1),
+      ...sample(SAPINS, 0, 1),
+      ...sample(CHAMOIS, 0.6, 1).slice(1),
+      ...sample(COMBE_GROSSE, 0, 1).slice(1),
+      ...sample(SIERRA, 0, 1).slice(1),
+    ];
+    const dayWith = (visits: OutingVisit[], trace?: TracePoint[]) => ({
+      ...makeDay(visits),
+      ...(trace ? { trace } : {}),
+    });
+    const drawnLength = (t: readonly (readonly [number, number])[]) => {
+      let l = 0;
+      for (let i = 1; i < t.length; i++)
+        l += Math.hypot(t[i][0] - t[i - 1][0], t[i][1] - t[i - 1][1]);
+      return l;
+    };
+
+    for (const max of [360, 60, 30]) {
+      it("animates only the last 40% of a piste joined at 60% (trace max " + max + ")", () => {
+        const tl = buildDayReplay(dayWith(joinedVisits(), record(joinedPts(), max)));
+        assert.ok(tl);
+        const chamois = tl.visits.find((s) => s.visit.segId === CHAMOIS)!;
+        assert.equal(chamois.portionSource, "trace");
+        assert.ok(Math.abs(chamois.fromFraction - 0.6) < 0.05, "entry " + chamois.fromFraction);
+        assert.equal(chamois.toFraction, 1);
+        const full = officialTrace(CHAMOIS)!;
+        const ratio = drawnLength(chamois.trace) / drawnLength(full);
+        assert.ok(ratio > 0.33 && ratio < 0.47, "drawn share " + ratio);
+        // Starts where Sapins meets Chamois, not at the top of Chamois.
+        const top = full[0];
+        assert.ok(Math.hypot(chamois.trace[0][0] - top[0], chamois.trace[0][1] - top[1]) > 200);
+        // Full pistes stay full.
+        for (const id of [SAPINS, SIERRA]) {
+          const s: ReplayVisitStep = tl!.visits.find((x) => x.visit.segId === id)!;
+          assert.equal(s.fromFraction, 0, id);
+          assert.equal(s.toFraction, 1, id);
+        }
+        // Glides connect the real exit and entry points: all short.
+        for (const s of tl.steps) {
+          if (s.kind !== "glide") continue;
+          assert.ok(Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y) < 260);
+          assert.equal(s.hop, false);
+        }
+      });
+    }
+
+    it("keeps a piste left mid-way from its top to the exit point", () => {
+      const visits = [
+        visit(MERCANTOUR, "lift", 0, 8, 1500),
+        visit(CHAMOIS, "piste", 9, 14, 0.47 * lengthOf(CHAMOIS)),
+        visit(MARMOTTES, "lift", 14, 18, 600),
+        visit(ECUREUIL, "piste", 18, 22, 700),
+      ];
+      const pts = [
+        ...sample(MERCANTOUR, 0, 1),
+        ...sample(CHAMOIS, 0, 0.47).slice(1),
+        ...sample(MARMOTTES, 0, 1).slice(1),
+        ...sample(ECUREUIL, 0, 1).slice(1),
+      ];
+      const tl = buildDayReplay(dayWith(visits, record(pts)))!;
+      const chamois = tl.visits.find((s) => s.visit.segId === CHAMOIS)!;
+      assert.equal(chamois.portionSource, "trace");
+      assert.equal(chamois.fromFraction, 0);
+      assert.ok(Math.abs(chamois.toFraction - 0.47) < 0.06, "exit " + chamois.toFraction);
+    });
+
+    it("falls back to the trailing portion from distanceM when there is no trace", () => {
+      const tl = buildDayReplay(dayWith(joinedVisits()))!;
+      const chamois = tl.visits.find((s) => s.visit.segId === CHAMOIS)!;
+      assert.equal(chamois.portionSource, "distance");
+      assert.ok(Math.abs(chamois.fromFraction - 0.6) < 0.03, "entry " + chamois.fromFraction);
+      assert.equal(chamois.toFraction, 1);
+      const sapins = tl.visits.find((s) => s.visit.segId === SAPINS)!;
+      assert.equal(sapins.fromFraction, 0);
+      assert.equal(sapins.toFraction, 1);
+    });
+
+    it("clamps the fallback portion to at least 15% of the piste", () => {
+      const visits = [visit(CHAMOIS, "piste", 0, 2, 50)];
+      const tl = buildDayReplay(dayWith(visits, []))!;
+      assert.equal(tl.visits[0].portionSource, "distance");
+      assert.ok(Math.abs(tl.visits[0].fromFraction - 0.85) < 0.01);
+    });
+
+    it("always animates lifts in full", () => {
+      const visits = [visit(MERCANTOUR, "lift", 0, 8, 300), visit(SAPINS, "piste", 9, 13, 850)];
+      for (const trace of [
+        undefined,
+        record([...sample(MERCANTOUR, 0.5, 1), ...sample(SAPINS, 0, 1)]),
+      ]) {
+        const tl = buildDayReplay(dayWith(visits, trace))!;
+        const lift = tl.visits[0];
+        assert.equal(lift.visit.kind, "lift");
+        assert.equal(lift.fromFraction, 0);
+        assert.equal(lift.toFraction, 1);
+        assert.equal(lift.trace.length, officialTrace(MERCANTOUR)!.length);
+      }
+    });
+
+    it("hops instead of drawing a very long glide", () => {
+      const visits = [
+        visit(MERCANTOUR, "lift", 0, 8, 1500),
+        visit("w23082026", "lift", 9, 15, 1100), // Méné, far from Mercantour top
+      ];
+      const tl = buildDayReplay(dayWith(visits))!;
+      const glides = tl.steps.filter((s) => s.kind === "glide");
+      assert.ok(glides.length >= 1);
+      assert.ok(glides.some((g) => g.kind === "glide" && g.hop));
+    });
   });
 });
