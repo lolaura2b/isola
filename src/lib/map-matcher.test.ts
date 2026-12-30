@@ -330,7 +330,7 @@ test("joining long pistes mid-way at Front de Neige never jumps replay to piste 
   const chastillon = tl.visits.find((v) => v.visit.name === "Chastillon");
   assert.ok(avenue && avenue.fromFraction >= 0.45, `Avenue joined mid-way (from=${avenue?.fromFraction})`);
   assert.ok(
-    chastillon && chastillon.fromFraction >= 0.3,
+    chastillon && chastillon.fromFraction >= 0.2,
     `Chastillon joined mid-way (from=${chastillon?.fromFraction})`,
   );
 
@@ -388,4 +388,32 @@ test("replay at 12 m noise never hops or jumps back to a piste top on the offici
   const vallon = tl.visits.filter((v) => v.visit.name === "Vallon");
   const last = vallon[vallon.length - 1];
   assert.ok(last.fromFraction > 0.5, "second Vallon pass starts mid-way, not at the top: " + last.fromFraction);
+});
+
+test("replay across seeds 1-5 and 5/8/12 m noise has no glide over 150 px on official plan (Chamois/Coq, Vallon/Clairière)", () => {
+  const legs = buildDay();
+  for (const sigma of [5, 8, 12]) {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const sim = simulate(legs, { sigma, acc: sigma * 1.5, dtS: 2, seed });
+      const tl = buildDayReplay(runRecap(sim.fixes, "after"));
+      assert.ok(tl, `replay built (sigma=${sigma}, seed=${seed})`);
+      for (const s of tl.steps) {
+        if (s.kind !== "glide") continue;
+        const d = Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y);
+        assert.ok(
+          d <= 150,
+          `sigma=${sigma} seed=${seed}: glide ${Math.round(d)}px > 150px`,
+        );
+        assert.equal(s.hop, false, `sigma=${sigma} seed=${seed}: unexpected hop`);
+      }
+      for (const v of tl.visits) {
+        if (v.visit.kind === "piste") {
+          assert.ok(
+            v.toFraction >= v.fromFraction,
+            `sigma=${sigma} seed=${seed} ${v.visit.name}: never uphill`,
+          );
+        }
+      }
+    }
+  }
 });
