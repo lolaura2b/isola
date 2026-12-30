@@ -1,7 +1,14 @@
 import type { OfficialTracePoint } from "../data/official-map-traces.ts";
-import { officialTrace } from "./official-map-snap.ts";
+import {
+  officialTrace,
+  pointOnTrace,
+  segmentProgress,
+  traceFraction,
+} from "./official-map-snap.ts";
+import { project, unproject } from "./geo.ts";
+import { relatedSegmentIds, segmentById } from "./network.ts";
 import { OFFICIAL_MAP_HEIGHT, OFFICIAL_MAP_WIDTH } from "./official-map-warp.ts";
-import type { OutingDay, OutingVisit } from "./outings.ts";
+import type { OutingDay, OutingVisit, TracePoint } from "./outings.ts";
 
 /** Gaps >= 15 min get a visible "Pause" bubble on the map. */
 export const LONG_PAUSE_MS = 15 * 60 * 1000;
@@ -9,6 +16,15 @@ export const LONG_PAUSE_MS = 15 * 60 * 1000;
 export const SHORT_PAUSE_MS = 2 * 60 * 1000;
 /** Straight-line connector glide when trace endpoints are further apart than this (map px). */
 export const GLIDE_MIN_PX = 14;
+/** Glides longer than this (official-map px, ~800 m on the ground) hop instead of drawing a line. */
+export const LONG_GLIDE_PX = 320;
+
+/** Max distance (m) from a visit's segment for a day-trace point to belong to it. */
+export const TRACE_MATCH_TOLERANCE_M = 38;
+/** Fallback partial pistes keep at least this share of the segment. */
+export const FALLBACK_MIN_SHARE = 0.15;
+/** Trace spans shorter than this share of the visited distance are not trusted. */
+const MIN_TRACE_SPAN_RATIO = 0.35;
 
 export const INTRO_DURATION_SEC = 1.8;
 export const OUTRO_DURATION_SEC = 2.8;
@@ -33,9 +49,16 @@ export type ReplayViewBox = {
   h: number;
 };
 
+/** How the animated portion of a visit was chosen. */
+export type ReplayPortionSource = "trace" | "distance" | "full";
+
 export type ReplayVisitStep = {
   kind: "visit";
   visit: OutingVisit;
+  /** Portion of the drawn segment actually travelled, as travel fractions (0 = start). */
+  fromFraction: number;
+  toFraction: number;
+  portionSource: ReplayPortionSource;
   trace: readonly OfficialTracePoint[];
   cumLengths: number[];
   totalLength: number;
@@ -67,6 +90,8 @@ export type ReplayGlideStep = {
   startSec: number;
   endSec: number;
   durationSec: number;
+  /** Very long connector: the avatar hops across quickly and no line is drawn. */
+  hop: boolean;
 };
 
 export type ReplayStep = ReplayVisitStep | ReplayPauseStep | ReplayGlideStep;
@@ -182,6 +207,281 @@ function pointAndDirAtFraction(
   };
 }
 
+export type VisitPortion = {
+  from: number;
+  to: number;
+  source: ReplayPortionSource;
+};
+
+type TraceHit = { fraction: number; distanceM: number };
+
+/** Segments a visit may have travelled: its own segment plus same-name pieces. */
+function visitSegmentIds(visit: OutingVisit): string[] {
+  const ids = relatedSegmentIds(visit.segId);
+  return ids.includes(visit.segId) ? ids : [visit.segId, ...ids];
+}
+
+/** Progress of a projected day-trace point along a segment (0 = travel start). */
+function hitOnSegment(segId: string, x: number, y: number): TraceHit | null {
+  const seg = segmentById(segId);
+  if (!seg || seg.coords.length < 2) return null;
+  const ll = unproject(x, y);
+  const hit = segmentProgress(seg, ll.lon, ll.lat);
+  return { fraction: hit.fraction, distanceM: hit.distanceM };
+}
+
+/** Typical spacing between consecutive day-trace points (m), times 1.6. */
+function neighbourReachM(trace: readonly TracePoint[]): number {
+  const gaps: number[] = [];
+  for (let i = 1; i < trace.length; i++) {
+    const d = Math.hypot(trace[i][0] - trace[i - 1][0], trace[i][1] - trace[i - 1][1]);
+    if (d > 1) gaps.push(d);
+  }
+  if (!gaps.length) return 80;
+  gaps.sort((a, b) => a - b);
+  return Math.max(80, gaps[Math.floor(gaps.length / 2)] * 1.6);
+}
+
+/** True when a trace point lies close to the travel start (0) or end (1) of a segment. */
+function nearSegmentEnd(segId: string, pt: TracePoint, target: 0 | 1, reachM: number): boolean {
+  const h = hitOnSegment(segId, pt[0], pt[1]);
+  if (!h) return false;
+  const len = segmentLengthM(segId);
+  const along = Math.abs(h.fraction - target) * len;
+  return h.distanceM <= TRACE_MATCH_TOLERANCE_M + 30 && along <= reachM;
+}
+
+function segmentLengthM(segId: string): number {
+  const seg = segmentById(segId);
+  if (!seg || seg.coords.length < 2) return 0;
+  let len = 0;
+  for (let i = 1; i < seg.coords.length; i++) {
+    const a = project(seg.coords[i - 1][0], seg.coords[i - 1][1]);
+    const b = project(seg.coords[i][0], seg.coords[i][1]);
+    len += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return len;
+}
+
+function bestHit(visit: OutingVisit, pt: TracePoint): (TraceHit & { segId: string }) | null {
+  let best: (TraceHit & { segId: string }) | null = null;
+  for (const id of visitSegmentIds(visit)) {
+    const h = hitOnSegment(id, pt[0], pt[1]);
+    if (!h) continue;
+    // Prefer the visit's own segment when distances are similar.
+    const score = h.distanceM + (id === visit.segId ? 0 : 6);
+    if (!best || score < best.distanceM + (best.segId === visit.segId ? 0 : 6)) {
+      best = { ...h, segId: id };
+    }
+  }
+  return best;
+}
+
+function fallbackPortion(visit: OutingVisit): VisitPortion {
+  if (visit.kind === "lift") return { from: 0, to: 1, source: "full" };
+  const len = segmentLengthM(visit.segId);
+  if (!(len > 0) || !(visit.distanceM > 0)) return { from: 0, to: 1, source: "full" };
+  const share = clamp(visit.distanceM / len, FALLBACK_MIN_SHARE, 1);
+  if (share >= 0.97) return { from: 0, to: 1, source: "full" };
+  // Skiers more often join a piste mid-way and ride it to the bottom.
+  return { from: 1 - share, to: 1, source: "distance" };
+}
+
+/**
+ * Walks the day's GPS trace chronologically and assigns its points to the
+ * visits in order, so each visit knows where it entered and left its segment.
+ */
+export function computeVisitPortions(
+  visits: readonly OutingVisit[],
+  trace: readonly TracePoint[] | undefined,
+): VisitPortion[] {
+  const portions: VisitPortion[] = visits.map((v) =>
+    v.kind === "lift" ? { from: 0, to: 1, source: "full" } : fallbackPortion(v),
+  );
+  if (!trace || trace.length === 0) return portions;
+
+  const tol = TRACE_MATCH_TOLERANCE_M;
+  let cursor = 0;
+
+  for (let vi = 0; vi < visits.length; vi++) {
+    const visit = visits[vi];
+    if (visit.kind === "lift") {
+      // Lifts are ridden fully; just move the cursor past their points.
+      let i = cursor;
+      let seen = false;
+      let misses = 0;
+      let maxF = 0;
+      const nextVisit = visits[vi + 1];
+      while (i < trace.length) {
+        const h = bestHit(visit, trace[i]);
+        if (h && h.distanceM <= tol) {
+          // Past the top: the lift fraction drops while the skier goes down the
+          // next piste, which may run close to the lift. Hand over there.
+          if (seen && maxF > 0.85 && h.fraction < maxF - 0.03 && nextVisit) {
+            const hn = bestHit(nextVisit, trace[i]);
+            if (hn && hn.distanceM <= tol + 10 && hn.distanceM < h.distanceM + 25) break;
+          }
+          seen = true;
+          misses = 0;
+          maxF = Math.max(maxF, h.fraction);
+        } else if (seen) {
+          misses++;
+          if (misses >= 2) break;
+        }
+        i++;
+        if (!seen && i - cursor > 40) break;
+      }
+      if (seen) cursor = Math.max(cursor, Math.min(i, i - misses));
+      continue;
+    }
+
+    // Find where this visit starts: skip points that belong to nothing yet.
+    let start = -1;
+    const next = visits[vi + 1];
+    for (let i = cursor; i < trace.length; i++) {
+      const h = bestHit(visit, trace[i]);
+      if (h && h.distanceM <= tol) {
+        // At a junction, a point may be close to both this and the previous
+        // visit; accept it if it is not clearly closer to the next visit only.
+        start = i;
+        break;
+      }
+    }
+    if (start < 0) continue;
+
+    const hits: { fraction: number; segId: string; idx: number }[] = [];
+    let misses = 0;
+    let i = start;
+    for (; i < trace.length; i++) {
+      const h = bestHit(visit, trace[i]);
+      const onIt = h != null && h.distanceM <= tol;
+      if (onIt && h) {
+        // Hand over to the next visit when the point is clearly on it and the
+        // next visit is a different feature (shared bottoms at the front de neige).
+        if (next && hits.length > 0 && next.segId !== visit.segId && next.name !== visit.name) {
+          const hn = bestHit(next, trace[i]);
+          if (hn && hn.distanceM + 12 < h.distanceM) break;
+        }
+        hits.push({ fraction: h.fraction, segId: h.segId, idx: i });
+        misses = 0;
+        continue;
+      }
+      misses++;
+      if (misses >= 2) break;
+    }
+    if (hits.length === 0) continue;
+    cursor = hits[hits.length - 1].idx + 1;
+
+    // Use the segment that carries most of the matched points.
+    const counts = new Map<string, number>();
+    for (const h of hits) counts.set(h.segId, (counts.get(h.segId) ?? 0) + 1);
+    let mainSeg = visit.segId;
+    let bestCount = -1;
+    for (const [id, c] of counts) {
+      const own = id === visit.segId ? 0.5 : 0;
+      if (c + own > bestCount) {
+        bestCount = c + own;
+        mainSeg = id;
+      }
+    }
+    const fr = hits
+      .filter((h) => h.segId === mainSeg || counts.get(mainSeg) === hits.length)
+      .map((h) => h.fraction);
+    const fractions = fr.length ? fr : hits.map((h) => h.fraction);
+
+    const len = segmentLengthM(mainSeg) || segmentLengthM(visit.segId);
+    const distShare = len > 0 && visit.distanceM > 0 ? clamp(visit.distanceM / len, 0, 1.5) : 0;
+
+    if (hits.length === 1) {
+      // One point only tells where the skier was, not the span: lean on distanceM.
+      const f = fractions[0];
+      const share = clamp(distShare || 1, FALLBACK_MIN_SHARE, 1);
+      if (share >= 0.9) {
+        portions[vi] = { from: 0, to: 1, source: "trace" };
+      } else if (f >= 0.5) {
+        const to = f > 0.85 ? 1 : Math.min(1, f + share * 0.25);
+        portions[vi] = { from: Math.max(0, to - share), to, source: "trace" };
+      } else {
+        const from = f < 0.12 ? 0 : Math.max(0, f - share * 0.25);
+        portions[vi] = { from, to: Math.min(1, from + share), source: "trace" };
+      }
+      continue;
+    }
+
+    let from = fractions[0];
+    let to = fractions[fractions.length - 1];
+    // Day-trace points are ~30 m apart (more after downsampling): extend a bit
+    // toward the neighbours so the entry/exit are not cut short.
+    const pad = len > 0 ? Math.min(0.08, 25 / len) : 0;
+    const reversed = to < from;
+    if (!reversed) {
+      from = Math.max(0, from - pad);
+      to = Math.min(1, to + pad);
+    } else {
+      from = Math.min(1, from + pad);
+      to = Math.max(0, to - pad);
+    }
+    if (!reversed) {
+      if (from < 0.06) from = 0;
+      if (to > 0.93) to = 1;
+      // Downsampled traces can skip the first/last ~100 m of a visit. If the
+      // neighbouring point (previous/next visit) lies near this segment's
+      // start/end, the skier did start/finish there.
+      const firstIdx = hits[0].idx;
+      const lastIdx = hits[hits.length - 1].idx;
+      const reach = neighbourReachM(trace);
+      if (from > 0 && firstIdx > 0 && nearSegmentEnd(mainSeg, trace[firstIdx - 1], 0, reach))
+        from = 0;
+      if (
+        to < 1 &&
+        lastIdx + 1 < trace.length &&
+        nearSegmentEnd(mainSeg, trace[lastIdx + 1], 1, reach)
+      )
+        to = 1;
+      // Visited distance says (almost) the whole segment: trust it.
+      if (distShare >= 0.9) {
+        from = 0;
+        to = 1;
+      } else if (distShare > 0) {
+        // Heavily downsampled traces can drop the last points of a visit: if the
+        // entry plus the visited distance reaches the bottom, finish there.
+        if (to < 1 && from + distShare >= 0.95) to = 1;
+        if (from > 0 && to - distShare <= 0.05) from = 0;
+      }
+    }
+    const span = Math.abs(to - from);
+    if (distShare > 0 && span < distShare * MIN_TRACE_SPAN_RATIO) {
+      // Matched points barely move along the segment: not trustworthy.
+      continue;
+    }
+    if (span < 0.04) continue;
+    portions[vi] = { from, to, source: "trace" };
+  }
+  return portions;
+}
+
+/** Cuts the drawn official trace to the travelled portion (travel direction kept). */
+function sliceOfficialPortion(
+  trace: readonly OfficialTracePoint[],
+  fromF: number,
+  toF: number,
+): OfficialTracePoint[] {
+  const lengths = traceCumLengths(trace);
+  const total = lengths[lengths.length - 1] || 1;
+  const lo = Math.min(fromF, toF);
+  const hi = Math.max(fromF, toF);
+  const a = pointOnTrace(trace, lo);
+  const b = pointOnTrace(trace, hi);
+  const out: OfficialTracePoint[] = [[a.x, a.y]];
+  for (let i = 1; i < trace.length - 1; i++) {
+    const f = lengths[i] / total;
+    if (f > lo + 1e-6 && f < hi - 1e-6) out.push([trace[i][0], trace[i][1]]);
+  }
+  out.push([b.x, b.y]);
+  if (out.length < 2) out.push([b.x, b.y]);
+  return toF < fromF ? out.reverse() : out;
+}
+
 /** True when at least one visit in the day has an official map trace to animate. */
 export function hasReplayableVisits(
   day: Pick<OutingDay, "visits">,
@@ -199,7 +499,8 @@ export function hasReplayableVisits(
  * Returns null if no visit has a drawn official trace.
  */
 export function buildDayReplay(
-  day: Pick<OutingDay, "day" | "visits" | "startedAt" | "endedAt" | "lastSeenAt">,
+  day: Pick<OutingDay, "day" | "visits" | "startedAt" | "endedAt" | "lastSeenAt"> &
+    Partial<Pick<OutingDay, "trace">>,
   traceLookup: TraceLookup = officialTrace,
 ): DayReplayTimeline | null {
   const ordered = day.visits
@@ -216,18 +517,43 @@ export function buildDayReplay(
     trace: readonly OfficialTracePoint[];
     cumLengths: number[];
     totalLength: number;
+    fromFraction: number;
+    toFraction: number;
+    portionSource: ReplayPortionSource;
   }[] = [];
   let skippedVisits = 0;
 
-  for (const { visit } of ordered) {
-    const trace = traceLookup(visit.segId);
-    if (!trace || trace.length < 2) {
+  const portions = computeVisitPortions(
+    ordered.map((o) => o.visit),
+    day.trace,
+  );
+
+  for (let oi = 0; oi < ordered.length; oi++) {
+    const { visit } = ordered[oi];
+    const full = traceLookup(visit.segId);
+    if (!full || full.length < 2) {
       skippedVisits++;
       continue;
     }
+    const portion = portions[oi];
+    let trace: readonly OfficialTracePoint[] = full;
+    let fromFraction = 0;
+    let toFraction = 1;
+    let portionSource: ReplayPortionSource = "full";
+    if (visit.kind !== "lift" && portion && !(portion.from === 0 && portion.to === 1)) {
+      // GPS progress -> position on the drawn official line.
+      const a = traceFraction(visit.segId, portion.from);
+      const b = traceFraction(visit.segId, portion.to);
+      if (Math.abs(b - a) > 0.01) {
+        trace = sliceOfficialPortion(full, a, b);
+        fromFraction = portion.from;
+        toFraction = portion.to;
+        portionSource = portion.source;
+      }
+    }
     const cumLengths = traceCumLengths(trace);
     const totalLength = cumLengths[cumLengths.length - 1] || 0;
-    valid.push({ visit, trace, cumLengths, totalLength });
+    valid.push({ visit, trace, cumLengths, totalLength, fromFraction, toFraction, portionSource });
   }
 
   if (valid.length === 0) return null;
@@ -294,7 +620,8 @@ export function buildDayReplay(
 
       const pxDist = Math.hypot(curStartPt[0] - prevEndPt[0], curStartPt[1] - prevEndPt[1]);
       if (pxDist >= GLIDE_MIN_PX) {
-        const dur = clamp(pxDist / 280, 0.35, 1.0);
+        const hop = pxDist > LONG_GLIDE_PX;
+        const dur = hop ? 0.3 : clamp(pxDist / 280, 0.35, 1.0);
         const glideStartTs = Math.max(
           prev.visit.endedAt,
           cur.visit.startedAt - Math.min(gapMs, 30_000),
@@ -308,6 +635,7 @@ export function buildDayReplay(
           startSec: cursorSec,
           endSec: cursorSec + dur,
           durationSec: dur,
+          hop,
         });
         cursorSec += dur;
       }
@@ -324,6 +652,9 @@ export function buildDayReplay(
       endSec: cursorSec + dur,
       durationSec: dur,
       visitIndex: i,
+      fromFraction: cur.fromFraction,
+      toFraction: cur.toFraction,
+      portionSource: cur.portionSource,
     };
     steps.push(visitStep);
     visits.push(visitStep);

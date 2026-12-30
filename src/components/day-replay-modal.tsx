@@ -370,13 +370,19 @@ export function DayReplayModal({
         activeGlideRef.current.setAttribute("y1", step.from.y.toFixed(1));
         activeGlideRef.current.setAttribute("x2", gx.toFixed(1));
         activeGlideRef.current.setAttribute("y2", gy.toFixed(1));
-        activeGlideRef.current.setAttribute("opacity", "0.75");
+        // Very long connectors hop: no line across the map, the avatar fades through.
+        activeGlideRef.current.setAttribute("opacity", step.hop ? "0" : "0.75");
       } else {
         activeGlideRef.current?.setAttribute("opacity", "0");
       }
 
       // Avatar position + playful ski/bounce wobble
       if (avatarGroupRef.current) {
+        const hopGlide = sample.activeGlide?.step.hop ? sample.activeGlide.fraction : null;
+        avatarGroupRef.current.setAttribute(
+          "opacity",
+          hopGlide == null ? "1" : Math.max(0.08, Math.abs(hopGlide * 2 - 1)).toFixed(2),
+        );
         avatarGroupRef.current.setAttribute(
           "transform",
           `translate(${sample.x.toFixed(1)}, ${sample.y.toFixed(1)}) scale(${avatarScale.toFixed(3)})`,
