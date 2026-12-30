@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronRight,
@@ -109,6 +109,10 @@ import type { PisteColor } from "@/lib/lumiplan-status";
 
 type GpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
+const FriendlyBottomNav = import.meta.env.DEV
+  ? lazy(() => import("@/components/friendly-bottom-nav"))
+  : null;
+
 type Sheet =
   | null
   | { kind: "domain" }
@@ -129,6 +133,18 @@ function loadInitialSelfProfile(): SelfProfile {
 }
 
 export function SkiApp() {
+  const [friendlyNav, setFriendlyNav] = useState<"a" | "b" | "c" | null>(null);
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const readVariant = () => {
+      const value = new URLSearchParams(window.location.search).get("nav");
+      setFriendlyNav(value === "a" || value === "b" || value === "c" ? value : null);
+    };
+    readVariant();
+    window.addEventListener("popstate", readVariant);
+    return () => window.removeEventListener("popstate", readVariant);
+  }, []);
+
   // Navigation & Search state
   const [sheet, setSheet] = useState<Sheet>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -828,7 +844,7 @@ export function SkiApp() {
   };
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900">
+    <div data-friendly-nav={friendlyNav ?? undefined} className="relative h-[100dvh] w-full overflow-hidden bg-[#eef5fb] text-slate-900">
       {/* Full-bleed Interactive Alpine Ski Map */}
       <PisteMap
         meFix={meFix}
@@ -1163,7 +1179,7 @@ export function SkiApp() {
       </div>
 
       {/* Bottom Sheets Container */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-[66px] z-30 flex justify-center">
+      <div className="fn-sheets pointer-events-none absolute inset-x-0 bottom-[66px] z-30 flex justify-center">
         {sheet?.kind === "detail" && (
           <DetailSheet
             item={sheet.item}
@@ -1635,6 +1651,39 @@ export function SkiApp() {
         }}
       />
 
+      {FriendlyBottomNav && friendlyNav ? (
+        <Suspense fallback={null}>
+          <FriendlyBottomNav
+            variant={friendlyNav}
+            active={
+              sheet === null
+                ? "carte"
+                : sheet.kind === "domain" || sheet.kind === "detail"
+                  ? "domaine"
+                  : sheet.kind === "friends"
+                    ? "amis"
+                    : sheet.kind === "outing"
+                      ? "sortie"
+                      : null
+            }
+            onSelect={(key) =>
+              setSheet((cur) => {
+                if (key === "carte") return null;
+                const kind =
+                  key === "domaine" ? "domain" : key === "amis" ? "friends" : "outing";
+                return cur?.kind === kind ? null : { kind };
+              })
+            }
+            inSession={Boolean(session.creds)}
+            members={session.members}
+            meId={session.creds?.memberId}
+            selfAvatar={savedAvatar}
+            unread={session.totalUnreadChat}
+            recording={outingActive}
+          />
+        </Suspense>
+      ) : (
+        <>
       <nav className="absolute inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,29,42,0.06)] backdrop-blur-md">
         <div className="mx-auto grid h-[64px] max-w-lg grid-cols-4 px-2">
           <NavTab
@@ -1679,6 +1728,8 @@ export function SkiApp() {
           />
         </div>
       </nav>
+        </>
+      )}
     </div>
   );
 }
