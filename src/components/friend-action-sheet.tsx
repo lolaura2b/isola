@@ -264,8 +264,8 @@ export function FriendActionSheet({
   // Keep the expanded sheet below the top edge, above the bottom navigation.
   const navHeight =
     typeof document !== "undefined"
-      ? document.querySelector<HTMLElement>(".fn-nav")?.offsetHeight || 84
-      : 84;
+      ? document.querySelector<HTMLElement>(".fn-nav")?.offsetHeight || 60
+      : 60;
   const maxH = Math.round(Math.min(viewportH * 0.86, viewportH - navHeight - 12));
   const peekH = compactH == null ? null : Math.min(compactH, maxH);
   const expandedH = maxH;
