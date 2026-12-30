@@ -6,6 +6,7 @@ import {
   traceFraction,
 } from "./official-map-snap.ts";
 import { project, unproject } from "./geo.ts";
+import { pointAtAlong } from "./map-matcher.ts";
 import { relatedSegmentIds, segmentById } from "./network.ts";
 import { OFFICIAL_MAP_HEIGHT, OFFICIAL_MAP_WIDTH } from "./official-map-warp.ts";
 import type { OutingDay, OutingVisit, TracePoint } from "./outings.ts";
@@ -277,6 +278,32 @@ function bestHit(visit: OutingVisit, pt: TracePoint): (TraceHit & { segId: strin
   return best;
 }
 
+function projectedPointAtFraction(segId: string, fraction: number): { x: number; y: number } | null {
+  const len = segmentLengthM(segId);
+  if (!(len > 0)) return null;
+  const pt = pointAtAlong(segId, clamp(fraction, 0, 1) * len);
+  return pt ? { x: pt.x, y: pt.y } : null;
+}
+
+function fallbackPortionWithPrev(
+  visit: OutingVisit,
+  prevEnd: { x: number; y: number } | null,
+): VisitPortion {
+  if (visit.kind === "lift") return { from: 0, to: 1, source: "full" };
+  const len = segmentLengthM(visit.segId);
+  if (!(len > 0) || !(visit.distanceM > 0)) return { from: 0, to: 1, source: "full" };
+  const share = clamp(visit.distanceM / len, FALLBACK_MIN_SHARE, 1);
+  if (prevEnd) {
+    const h = hitOnSegment(visit.segId, prevEnd.x, prevEnd.y);
+    if (h && h.distanceM <= 110 && h.fraction > 0.05 && h.fraction < 0.96) {
+      const to = Math.min(1, Math.max(h.fraction + FALLBACK_MIN_SHARE, h.fraction + share));
+      return { from: h.fraction, to, source: "distance" };
+    }
+  }
+  if (share >= 0.97) return { from: 0, to: 1, source: "full" };
+  return { from: 1 - share, to: 1, source: "distance" };
+}
+
 function fallbackPortion(visit: OutingVisit): VisitPortion {
   if (visit.kind === "lift") return { from: 0, to: 1, source: "full" };
   const len = segmentLengthM(visit.segId);
@@ -302,6 +329,7 @@ export function computeVisitPortions(
 
   const tol = TRACE_MATCH_TOLERANCE_M;
   let cursor = 0;
+  let prevEnd: { x: number; y: number } | null = null;
 
   for (let vi = 0; vi < visits.length; vi++) {
     const visit = visits[vi];
@@ -332,6 +360,7 @@ export function computeVisitPortions(
         if (!seen && i - cursor > 40) break;
       }
       if (seen) cursor = Math.max(cursor, Math.min(i, i - misses));
+      prevEnd = projectedPointAtFraction(visit.segId, 1);
       continue;
     }
 
@@ -347,7 +376,11 @@ export function computeVisitPortions(
         break;
       }
     }
-    if (start < 0) continue;
+    if (start < 0) {
+      portions[vi] = fallbackPortionWithPrev(visit, prevEnd);
+      prevEnd = projectedPointAtFraction(visit.segId, portions[vi].to);
+      continue;
+    }
 
     const hits: { fraction: number; segId: string; idx: number }[] = [];
     let misses = 0;
@@ -362,6 +395,14 @@ export function computeVisitPortions(
           const hn = bestHit(next, trace[i]);
           if (hn && hn.distanceM + 12 < h.distanceM) break;
         }
+        // Points that climb back up the piste (for example a lift running
+        // beside it) do not belong to this descent: stop the visit there.
+        if (hits.length >= 2 && visit.kind !== "lift") {
+          const own = h.segId === visit.segId ? h : hitOnSegment(visit.segId, trace[i][0], trace[i][1]);
+          const maxSoFar = Math.max(...hits.map((x) => x.fraction));
+          const backM = own ? (maxSoFar - own.fraction) * segmentLengthM(visit.segId) : 0;
+          if (backM > 60) break;
+        }
         hits.push({ fraction: h.fraction, segId: h.segId, idx: i });
         misses = 0;
         continue;
@@ -372,32 +413,44 @@ export function computeVisitPortions(
     if (hits.length === 0) continue;
     cursor = hits[hits.length - 1].idx + 1;
 
-    // Use the segment that carries most of the matched points.
-    const counts = new Map<string, number>();
-    for (const h of hits) counts.set(h.segId, (counts.get(h.segId) ?? 0) + 1);
-    let mainSeg = visit.segId;
-    let bestCount = -1;
-    for (const [id, c] of counts) {
-      const own = id === visit.segId ? 0.5 : 0;
-      if (c + own > bestCount) {
-        bestCount = c + own;
-        mainSeg = id;
+    // Always project matched points onto visit.segId so fractions match the
+    // drawn official trace (never a shorter sibling branch's [0..1] scale).
+    const ownSeg = visit.segId;
+    const fractions: number[] = [];
+    for (const h of hits) {
+      if (h.segId === ownSeg) {
+        fractions.push(h.fraction);
+      } else {
+        const own = hitOnSegment(ownSeg, trace[h.idx][0], trace[h.idx][1]);
+        if (own) fractions.push(own.fraction);
       }
     }
-    const fr = hits
-      .filter((h) => h.segId === mainSeg || counts.get(mainSeg) === hits.length)
-      .map((h) => h.fraction);
-    const fractions = fr.length ? fr : hits.map((h) => h.fraction);
+    if (fractions.length === 0) {
+      portions[vi] = fallbackPortionWithPrev(visit, prevEnd);
+      prevEnd = projectedPointAtFraction(ownSeg, portions[vi].to);
+      continue;
+    }
 
-    const len = segmentLengthM(mainSeg) || segmentLengthM(visit.segId);
+    const len = segmentLengthM(ownSeg);
     const distShare = len > 0 && visit.distanceM > 0 ? clamp(visit.distanceM / len, 0, 1.5) : 0;
+
+    let joinedMidwayAt: number | null = null;
+    if (prevEnd) {
+      const hp = hitOnSegment(ownSeg, prevEnd.x, prevEnd.y);
+      if (hp && hp.distanceM <= 110 && hp.fraction > 0.1) {
+        joinedMidwayAt = hp.fraction;
+      }
+    }
 
     if (hits.length === 1) {
       // One point only tells where the skier was, not the span: lean on distanceM.
       const f = fractions[0];
       const share = clamp(distShare || 1, FALLBACK_MIN_SHARE, 1);
-      if (share >= 0.9) {
+      if (share >= 0.9 && joinedMidwayAt == null) {
         portions[vi] = { from: 0, to: 1, source: "trace" };
+      } else if (joinedMidwayAt != null && f >= joinedMidwayAt - 0.1) {
+        const from = Math.min(joinedMidwayAt, f);
+        portions[vi] = { from, to: Math.min(1, Math.max(f, from + share)), source: "trace" };
       } else if (f >= 0.5) {
         const to = f > 0.85 ? 1 : Math.min(1, f + share * 0.25);
         portions[vi] = { from: Math.max(0, to - share), to, source: "trace" };
@@ -405,57 +458,62 @@ export function computeVisitPortions(
         const from = f < 0.12 ? 0 : Math.max(0, f - share * 0.25);
         portions[vi] = { from, to: Math.min(1, from + share), source: "trace" };
       }
+      prevEnd = projectedPointAtFraction(ownSeg, portions[vi].to);
       continue;
     }
 
-    let from = fractions[0];
-    let to = fractions[fractions.length - 1];
-    // Day-trace points are ~30 m apart (more after downsampling): extend a bit
-    // toward the neighbours so the entry/exit are not cut short.
+    // Progress along a piste is always downhill (from <= to). Never reverse uphill.
+    let from = Math.min(...fractions);
+    let to = Math.max(...fractions);
     const pad = len > 0 ? Math.min(0.08, 25 / len) : 0;
-    const reversed = to < from;
-    if (!reversed) {
-      from = Math.max(0, from - pad);
-      to = Math.min(1, to + pad);
-    } else {
-      from = Math.min(1, from + pad);
-      to = Math.max(0, to - pad);
+    from = Math.max(0, from - pad);
+    to = Math.min(1, to + pad);
+    if (from < 0.06) from = 0;
+    if (to > 0.93) to = 1;
+
+    if (joinedMidwayAt != null && joinedMidwayAt < to - 0.05 && from < joinedMidwayAt - 0.12) {
+      from = joinedMidwayAt;
     }
-    if (!reversed) {
-      if (from < 0.06) from = 0;
-      if (to > 0.93) to = 1;
-      // Downsampled traces can skip the first/last ~100 m of a visit. If the
-      // neighbouring point (previous/next visit) lies near this segment's
-      // start/end, the skier did start/finish there.
-      const firstIdx = hits[0].idx;
-      const lastIdx = hits[hits.length - 1].idx;
-      const reach = neighbourReachM(trace);
-      if (from > 0 && firstIdx > 0 && nearSegmentEnd(mainSeg, trace[firstIdx - 1], 0, reach))
-        from = 0;
-      if (
-        to < 1 &&
-        lastIdx + 1 < trace.length &&
-        nearSegmentEnd(mainSeg, trace[lastIdx + 1], 1, reach)
-      )
-        to = 1;
-      // Visited distance says (almost) the whole segment: trust it.
-      if (distShare >= 0.9) {
-        from = 0;
-        to = 1;
-      } else if (distShare > 0) {
-        // Heavily downsampled traces can drop the last points of a visit: if the
-        // entry plus the visited distance reaches the bottom, finish there.
-        if (to < 1 && from + distShare >= 0.95) to = 1;
-        if (from > 0 && to - distShare <= 0.05) from = 0;
-      }
+
+    const firstIdx = hits[0].idx;
+    const lastIdx = hits[hits.length - 1].idx;
+    const reach = neighbourReachM(trace);
+    if (
+      from > 0 &&
+      joinedMidwayAt == null &&
+      firstIdx > 0 &&
+      nearSegmentEnd(ownSeg, trace[firstIdx - 1], 0, reach)
+    ) {
+      from = 0;
     }
-    const span = Math.abs(to - from);
+    if (
+      to < 1 &&
+      lastIdx + 1 < trace.length &&
+      nearSegmentEnd(ownSeg, trace[lastIdx + 1], 1, reach)
+    ) {
+      to = 1;
+    }
+    if (distShare >= 0.9 && joinedMidwayAt == null) {
+      from = 0;
+      to = 1;
+    } else if (distShare > 0) {
+      if (to < 1 && from + distShare >= 0.95) to = 1;
+      if (from > 0 && joinedMidwayAt == null && to - distShare <= 0.05) from = 0;
+    }
+
+    const span = to - from;
     if (distShare > 0 && span < distShare * MIN_TRACE_SPAN_RATIO) {
-      // Matched points barely move along the segment: not trustworthy.
+      portions[vi] = fallbackPortionWithPrev(visit, prevEnd);
+      prevEnd = projectedPointAtFraction(ownSeg, portions[vi].to);
       continue;
     }
-    if (span < 0.04) continue;
+    if (span < 0.04) {
+      portions[vi] = fallbackPortionWithPrev(visit, prevEnd);
+      prevEnd = projectedPointAtFraction(ownSeg, portions[vi].to);
+      continue;
+    }
     portions[vi] = { from, to, source: "trace" };
+    prevEnd = projectedPointAtFraction(ownSeg, to);
   }
   return portions;
 }

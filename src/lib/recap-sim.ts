@@ -2,7 +2,7 @@ import { isTravelReversed } from "./direction-arrows.ts";
 import { sanitizeGpsSpeed } from "./friend-status.ts";
 import { haversine, project, unproject } from "./geo.ts";
 import * as N from "./network.ts";
-import { cleanAndRecord, emptyCleanState, type CleanState } from "./outing-clean.ts";
+import { cleanAndMatchBatch, emptyCleanState, type CleanState } from "./outing-clean.ts";
 import {
   emptyJournal,
   recapOf,
@@ -196,16 +196,15 @@ export function runRecap(fixes: SimFix[], mode: Mode): OutingDay {
   j = startOrResume(j, fixes[0].t - 1000);
   let probe = null;
   let st: CleanState = emptyCleanState();
-  for (const fix of toFixes(fixes)) {
-    if (mode === "before") {
+  const all = toFixes(fixes);
+  if (mode === "before") {
+    for (const fix of all) {
       const res = recordFix(j, fix, probe);
       j = res.journal;
       probe = res.probe;
-    } else {
-      const res = cleanAndRecord(j, { ...st, probe: st.probe ?? probe }, fix);
-      j = res.journal;
-      st = res.state;
     }
+  } else {
+    j = cleanAndMatchBatch(j, st, all).journal;
   }
   return Object.values(j.days)[0];
 }
