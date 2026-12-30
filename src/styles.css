@@ -159,3 +159,9 @@
 .replay-end-card {
   animation: replay-card-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
+
+html[data-page-hidden="1"] *,
+html[data-page-hidden="1"] *::before,
+html[data-page-hidden="1"] *::after {
+  animation-play-state: paused !important;
+}

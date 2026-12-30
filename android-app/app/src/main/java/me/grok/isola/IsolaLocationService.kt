@@ -10,6 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -17,12 +21,14 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -31,8 +37,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -46,22 +52,18 @@ class IsolaLocationService : Service() {
         const val ACTION_START = "me.grok.isola.action.START_TRACKING"
         const val ACTION_STOP = "me.grok.isola.action.STOP_TRACKING"
         const val ACTION_REFRESH_NOTIF = "me.grok.isola.action.REFRESH_NOTIF"
+        const val ACTION_SESSION_CHANGED = "me.grok.isola.action.SESSION_CHANGED"
 
         private const val API_SESSIONS_URL = "https://isola.grok.me/api/sessions"
+        private const val USER_AGENT = "IsolaPisteAndroid/1.6"
         private const val MAX_PLAUSIBLE_SPEED_MPS = 36.1
-        private const val GPS_INTERVAL_MS = 1000L
-        private const val MOVING_SYNC_GAP_MS = 1200L
-        private const val IDLE_SYNC_GAP_MS = 5000L
-        private const val MOVING_HOLD_MS = 20_000L
+        private const val NOTIF_BG_MIN_GAP_MS = 60_000L
+        private const val NETWORK_FALLBACK_INTERVAL_MS = 15_000L
+        private const val GPS_WATCHDOG_MS = 30_000L
+        private val ALERT_VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
 
         @Volatile
         private var instance: IsolaLocationService? = null
-
-        /** Hands the position over to the background sync right away when the app leaves the screen. */
-        fun onAppBackgrounded() {
-            instance?.requestSync(0L)
-        }
-        private val ALERT_VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
 
         @Volatile
         var isRunning: Boolean = false
@@ -79,6 +81,25 @@ class IsolaLocationService : Service() {
 
         @Volatile
         var stateCallback: ((Boolean) -> Unit)? = null
+
+        fun onAppForegrounded() {
+            isAppInForeground = true
+            instance?.handleForegroundChange(true)
+        }
+
+        /** Hands the position over to the background sync right away when the app leaves the screen. */
+        fun onAppBackgrounded() {
+            isAppInForeground = false
+            instance?.handleForegroundChange(false)
+        }
+
+        fun onSessionChanged(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, IsolaLocationService::class.java).apply {
+                action = ACTION_SESSION_CHANGED
+            }
+            context.startService(intent)
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, IsolaLocationService::class.java).apply {
@@ -103,16 +124,25 @@ class IsolaLocationService : Service() {
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val trackingPolicy = AdaptiveTrackingPolicy()
+    private val syncLock = Any()
+
     private var locationManager: LocationManager? = null
+    private var sensorManager: SensorManager? = null
+    private var significantMotionSensor: Sensor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncExecutor: ScheduledExecutorService? = null
+    private var nextSyncFuture: ScheduledFuture<*>? = null
+
+    private var activeGpsIntervalMs: Long? = null
+    private var networkFallbackActive: Boolean = false
+    private var motionSensorArmed: Boolean = false
+    private var safetyProbeActive: Boolean = false
     private var lastGpsFixMs: Long = 0L
-    private val syncQueued = AtomicBoolean(false)
-    private val trailingQueued = AtomicBoolean(false)
-    @Volatile
-    private var lastSyncStartMs: Long = 0L
-    @Volatile
-    private var lastUploadedFixTime: Long = 0L
+    private var lastGpsFixElapsedMs: Long = 0L
+
+    private var lastNotifSubtitle: String? = null
     private var lastNotifUpdateMs: Long = 0L
 
     // Indoor GPS speed drift guard state
@@ -130,9 +160,84 @@ class IsolaLocationService : Service() {
     private var alertsSessionCode: String? = null
     private val alertNotifCounter = AtomicInteger(3000)
 
+    private val motionTriggerListener = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            motionSensorArmed = false
+            mainHandler.post {
+                if (!isRunning) return@post
+                val decision = trackingPolicy.onMotionSensorTriggered(SystemClock.elapsedRealtime())
+                applyTrackingDecision(decision)
+            }
+        }
+    }
+
+    private val gpsWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            val elapsed = SystemClock.elapsedRealtime()
+            val decision = trackingPolicy.onTick(elapsed)
+            applyTrackingDecision(decision)
+
+            if (trackingPolicy.mode != TrackingMode.SLEEPING) {
+                val gpsMissing =
+                    lastGpsFixElapsedMs == 0L ||
+                        elapsed - lastGpsFixElapsedMs >= AdaptiveTrackingPolicy.NETWORK_FALLBACK_AFTER_MS
+                if (gpsMissing) {
+                    enableNetworkFallback()
+                }
+                mainHandler.postDelayed(this, GPS_WATCHDOG_MS)
+            }
+        }
+    }
+
+    private val safetyProbeTimeoutRunnable = Runnable {
+        if (!isRunning || !safetyProbeActive) return@Runnable
+        safetyProbeActive = false
+        if (trackingPolicy.mode == TrackingMode.SLEEPING) {
+            removeGpsUpdates()
+            armSignificantMotion()
+            scheduleSafetyFix()
+        }
+    }
+
+    private val safetyFixRunnable = Runnable {
+        if (!isRunning || trackingPolicy.mode != TrackingMode.SLEEPING) return@Runnable
+        val lm = locationManager ?: return@Runnable
+        try {
+            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                safetyProbeActive = true
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    AdaptiveTrackingPolicy.GPS_FAST_MS,
+                    0f,
+                    gpsListener,
+                    Looper.getMainLooper()
+                )
+                activeGpsIntervalMs = AdaptiveTrackingPolicy.GPS_FAST_MS
+                mainHandler.removeCallbacks(safetyProbeTimeoutRunnable)
+                mainHandler.postDelayed(
+                    safetyProbeTimeoutRunnable,
+                    AdaptiveTrackingPolicy.SLEEP_SAFETY_TIMEOUT_MS
+                )
+            } else {
+                scheduleSafetyFix()
+            }
+        } catch (_: SecurityException) {
+            safetyProbeActive = false
+        } catch (_: IllegalArgumentException) {
+            safetyProbeActive = false
+        }
+    }
+
     private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             lastGpsFixMs = System.currentTimeMillis()
+            lastGpsFixElapsedMs = SystemClock.elapsedRealtime()
+            disableNetworkFallback()
+            if (safetyProbeActive) {
+                safetyProbeActive = false
+                mainHandler.removeCallbacks(safetyProbeTimeoutRunnable)
+            }
             handleNewLocation(location)
         }
         @Deprecated("Deprecated in Java")
@@ -144,8 +249,11 @@ class IsolaLocationService : Service() {
     private val networkListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val now = System.currentTimeMillis()
-            // Ignore network fix if we got a real GPS fix within the last 15 seconds
-            if (now - lastGpsFixMs < 15_000L) return
+            // Ignore network fix if we got a real GPS fix within the last 30 seconds
+            if (now - lastGpsFixMs < AdaptiveTrackingPolicy.NETWORK_FALLBACK_AFTER_MS) {
+                disableNetworkFallback()
+                return
+            }
             handleNewLocation(location)
         }
         @Deprecated("Deprecated in Java")
@@ -160,6 +268,8 @@ class IsolaLocationService : Service() {
         createNotificationChannels()
         SosAlarm.createChannel(this)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        significantMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -170,7 +280,23 @@ class IsolaLocationService : Service() {
             }
             ACTION_REFRESH_NOTIF -> {
                 if (isRunning) {
-                    updateNotification()
+                    maybeUpdateNotification(force = true)
+                }
+                return START_STICKY
+            }
+            ACTION_SESSION_CHANGED -> {
+                if (isRunning) {
+                    maybeUpdateNotification(force = true)
+                    if (!isAppInForeground) {
+                        if (SessionPrefs.getSession(this) != null) {
+                            scheduleNextSync(0L)
+                        } else {
+                            cancelScheduledSync()
+                            SosAlarm.clearIfActive(this)
+                            val dec = trackingPolicy.onSosChanged(false, SystemClock.elapsedRealtime())
+                            applyTrackingDecision(dec)
+                        }
+                    }
                 }
                 return START_STICKY
             }
@@ -181,7 +307,10 @@ class IsolaLocationService : Service() {
             return START_NOT_STICKY
         }
 
-        val notif = buildNotification()
+        val initialSubtitle = buildNotificationSubtitle()
+        lastNotifSubtitle = initialSubtitle
+        lastNotifUpdateMs = SystemClock.elapsedRealtime()
+        val notif = buildNotification(initialSubtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } else {
@@ -190,12 +319,17 @@ class IsolaLocationService : Service() {
 
         if (!isRunning) {
             isRunning = true
+            val elapsed = SystemClock.elapsedRealtime()
+            trackingPolicy.reset(elapsed, foreground = isAppInForeground, sos = false)
             acquireWakeLock()
-            startLocationUpdates()
-            startBackgroundSyncLoop()
+            startSyncExecutor()
+            startInitialLocationUpdates()
+            if (!isAppInForeground && SessionPrefs.getSession(this) != null) {
+                scheduleNextSync(0L)
+            }
             stateCallback?.invoke(true)
         } else {
-            updateNotification()
+            maybeUpdateNotification(force = true)
         }
 
         return START_STICKY
@@ -207,6 +341,19 @@ class IsolaLocationService : Service() {
         if (instance === this) instance = null
         cleanup()
         super.onDestroy()
+    }
+
+    private fun handleForegroundChange(foreground: Boolean) {
+        mainHandler.post {
+            if (!isRunning) return@post
+            val decision = trackingPolicy.onForegroundChanged(foreground, SystemClock.elapsedRealtime())
+            applyTrackingDecision(decision)
+            if (foreground) {
+                cancelScheduledSync()
+            } else if (SessionPrefs.getSession(this) != null) {
+                scheduleNextSync(0L)
+            }
+        }
     }
 
     private fun stopTrackingAndSelf() {
@@ -223,10 +370,14 @@ class IsolaLocationService : Service() {
     private fun cleanup() {
         isRunning = false
         SosAlarm.clear(this)
-        try {
-            locationManager?.removeUpdates(gpsListener)
-            locationManager?.removeUpdates(networkListener)
-        } catch (_: Exception) {}
+        mainHandler.removeCallbacks(gpsWatchdogRunnable)
+        mainHandler.removeCallbacks(safetyFixRunnable)
+        mainHandler.removeCallbacks(safetyProbeTimeoutRunnable)
+        safetyProbeActive = false
+        disarmSignificantMotion()
+        removeGpsUpdates()
+        disableNetworkFallback()
+        cancelScheduledSync()
 
         try {
             syncExecutor?.shutdownNow()
@@ -244,6 +395,8 @@ class IsolaLocationService : Service() {
         seenPingIds.clear()
         alertsInitialized = false
         alertsSessionCode = null
+        lastNotifSubtitle = null
+        lastNotifUpdateMs = 0L
 
         stateCallback?.invoke(false)
     }
@@ -264,20 +417,24 @@ class IsolaLocationService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startLocationUpdates() {
+    private fun startSyncExecutor() {
+        synchronized(syncLock) {
+            nextSyncFuture?.cancel(false)
+            nextSyncFuture = null
+            syncExecutor?.shutdownNow()
+            syncExecutor = Executors.newSingleThreadScheduledExecutor()
+        }
+    }
+
+    private fun startInitialLocationUpdates() {
         val lm = locationManager ?: return
+        applyGpsInterval(AdaptiveTrackingPolicy.GPS_FAST_MS)
         try {
             if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    GPS_INTERVAL_MS,
-                    0f,
-                    gpsListener,
-                    Looper.getMainLooper()
-                )
                 lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { loc ->
                     if (System.currentTimeMillis() - loc.time < 60_000L) {
                         lastGpsFixMs = loc.time
+                        lastGpsFixElapsedMs = SystemClock.elapsedRealtime()
                         handleNewLocation(loc)
                     }
                 }
@@ -285,33 +442,143 @@ class IsolaLocationService : Service() {
         } catch (_: SecurityException) {
         } catch (_: IllegalArgumentException) {}
 
-        try {
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    10_000L,
-                    10f,
-                    networkListener,
-                    Looper.getMainLooper()
-                )
-                if (lastLocation == null) {
+        // Only read last known network location as an initial seed if GPS had none; do not register permanent network updates
+        if (lastLocation == null) {
+            try {
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                     lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let { loc ->
                         if (System.currentTimeMillis() - loc.time < 120_000L) {
                             handleNewLocation(loc)
                         }
                     }
                 }
+            } catch (_: SecurityException) {}
+        }
+
+        mainHandler.removeCallbacks(gpsWatchdogRunnable)
+        mainHandler.postDelayed(gpsWatchdogRunnable, GPS_WATCHDOG_MS)
+    }
+
+    private fun applyGpsInterval(intervalMs: Long) {
+        if (activeGpsIntervalMs == intervalMs && !safetyProbeActive) return
+        val lm = locationManager ?: return
+        try {
+            lm.removeUpdates(gpsListener)
+        } catch (_: Exception) {}
+        try {
+            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    intervalMs,
+                    0f,
+                    gpsListener,
+                    Looper.getMainLooper()
+                )
+                activeGpsIntervalMs = intervalMs
+            } else {
+                activeGpsIntervalMs = null
             }
-        } catch (_: SecurityException) {}
+        } catch (_: SecurityException) {
+            activeGpsIntervalMs = null
+        } catch (_: IllegalArgumentException) {
+            activeGpsIntervalMs = null
+        }
+    }
+
+    private fun removeGpsUpdates() {
+        try {
+            locationManager?.removeUpdates(gpsListener)
+        } catch (_: Exception) {}
+        activeGpsIntervalMs = null
+    }
+
+    private fun enableNetworkFallback() {
+        if (networkFallbackActive || trackingPolicy.mode == TrackingMode.SLEEPING) return
+        val lm = locationManager ?: return
+        try {
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    NETWORK_FALLBACK_INTERVAL_MS,
+                    15f,
+                    networkListener,
+                    Looper.getMainLooper()
+                )
+                networkFallbackActive = true
+            }
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {}
+    }
+
+    private fun disableNetworkFallback() {
+        if (!networkFallbackActive) return
+        try {
+            locationManager?.removeUpdates(networkListener)
+        } catch (_: Exception) {}
+        networkFallbackActive = false
+    }
+
+    private fun armSignificantMotion() {
+        if (motionSensorArmed) return
+        val sensor = significantMotionSensor ?: return
+        try {
+            motionSensorArmed = sensorManager?.requestTriggerSensor(motionTriggerListener, sensor) == true
+        } catch (_: Exception) {
+            motionSensorArmed = false
+        }
+    }
+
+    private fun disarmSignificantMotion() {
+        if (!motionSensorArmed) return
+        val sensor = significantMotionSensor ?: return
+        try {
+            sensorManager?.cancelTriggerSensor(motionTriggerListener, sensor)
+        } catch (_: Exception) {}
+        motionSensorArmed = false
+    }
+
+    private fun scheduleSafetyFix() {
+        mainHandler.removeCallbacks(safetyFixRunnable)
+        mainHandler.postDelayed(safetyFixRunnable, AdaptiveTrackingPolicy.SLEEP_SAFETY_FIX_MS)
+    }
+
+    private fun applyTrackingDecision(decision: TrackingDecision) {
+        val targetGps = decision.gpsIntervalMs
+        if (targetGps == null) {
+            // SLEEPING: turn off continuous GPS, rely on significant motion + 45 s safety fix
+            mainHandler.removeCallbacks(gpsWatchdogRunnable)
+            mainHandler.removeCallbacks(safetyProbeTimeoutRunnable)
+            safetyProbeActive = false
+            removeGpsUpdates()
+            disableNetworkFallback()
+            armSignificantMotion()
+            scheduleSafetyFix()
+        } else {
+            mainHandler.removeCallbacks(safetyFixRunnable)
+            mainHandler.removeCallbacks(safetyProbeTimeoutRunnable)
+            safetyProbeActive = false
+            disarmSignificantMotion()
+            applyGpsInterval(targetGps)
+            if (decision.modeChanged) {
+                mainHandler.removeCallbacks(gpsWatchdogRunnable)
+                mainHandler.postDelayed(gpsWatchdogRunnable, GPS_WATCHDOG_MS)
+            }
+        }
+
+        if (decision.shouldSyncImmediately && !isAppInForeground && SessionPrefs.getSession(this) != null) {
+            scheduleNextSync(0L)
+        }
     }
 
     private fun handleNewLocation(location: Location) {
         val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
         val prev = lastAcceptedLoc
         val accMeters = if (location.hasAccuracy()) location.accuracy.toDouble() else 20.0
         val moveThreshold = max(8.0, accMeters * 0.6)
 
         var isTeleportSpike = false
+        var moved = false
         if (prev == null) {
             lastAcceptedLoc = location
             // Don't mark as moving just from an initial fix
@@ -325,6 +592,7 @@ class IsolaLocationService : Service() {
             } else if (dtSec >= 0.8 && dist > moveThreshold) {
                 lastAcceptedLoc = location
                 lastMovedAtMs = now
+                moved = true
             }
         }
 
@@ -347,80 +615,66 @@ class IsolaLocationService : Service() {
         if (!isTeleportSpike) FixLog.append(this, location)
         locationCallback?.invoke(location)
 
-        if (!isAppInForeground && (trustedSpeed >= 1.0 || now - lastMovedAtMs <= MOVING_HOLD_MS)) {
-            requestSync(MOVING_SYNC_GAP_MS)
+        if (!isTeleportSpike) {
+            val sample = TrackingFixSample(
+                elapsedMs = elapsed,
+                speedMps = trustedSpeed,
+                moved = moved,
+                altitudeM = if (location.hasAltitude()) location.altitude else null,
+                bearingDeg = if (location.hasBearing() && trustedSpeed >= 1.0) location.bearing.toDouble() else null
+            )
+            val decision = trackingPolicy.onFix(sample)
+            applyTrackingDecision(decision)
         }
 
-        if (now - lastNotifUpdateMs > 8_000L) {
-            lastNotifUpdateMs = now
-            updateNotification()
+        maybeUpdateNotification(force = false)
+    }
+
+    private fun cancelScheduledSync() {
+        synchronized(syncLock) {
+            nextSyncFuture?.cancel(false)
+            nextSyncFuture = null
         }
     }
 
-    private fun startBackgroundSyncLoop() {
-        syncExecutor?.shutdownNow()
-        val exec = Executors.newSingleThreadScheduledExecutor()
-        syncExecutor = exec
-        lastSyncStartMs = 0L
-        syncQueued.set(false)
-        trailingQueued.set(false)
-        exec.scheduleWithFixedDelay({
+    private fun scheduleNextSync(delayMs: Long) {
+        synchronized(syncLock) {
+            val exec = syncExecutor ?: return
+            if (!isRunning || isAppInForeground) return
+            if (SessionPrefs.getSession(this) == null) return
+            nextSyncFuture?.cancel(false)
             try {
-                // Heartbeat even when stationary so incoming messages & pings
-                // beep/vibrate promptly with screen locked!
-                requestSync(IDLE_SYNC_GAP_MS)
+                nextSyncFuture = exec.schedule(
+                    { runBackgroundSync() },
+                    max(0L, delayMs),
+                    TimeUnit.MILLISECONDS
+                )
             } catch (_: Exception) {
-                // Never crash background scheduler
+                nextSyncFuture = null
             }
-        }, 1, 1, TimeUnit.SECONDS)
-    }
-
-    /** Uploads the latest fix at most once per minGapMs, keeping a trailing upload for the newest one. */
-    private fun requestSync(minGapMs: Long) {
-        val exec = syncExecutor ?: return
-        if (!isRunning || isAppInForeground) return
-        val wait = minGapMs - (SystemClock.elapsedRealtime() - lastSyncStartMs)
-        try {
-            if (wait > 0) {
-                if (minGapMs < IDLE_SYNC_GAP_MS && trailingQueued.compareAndSet(false, true)) {
-                    exec.schedule({
-                        trailingQueued.set(false)
-                        val loc = lastLocation
-                        if (loc != null && loc.time != lastUploadedFixTime) requestSync(MOVING_SYNC_GAP_MS)
-                    }, wait, TimeUnit.MILLISECONDS)
-                }
-                return
-            }
-            if (!syncQueued.compareAndSet(false, true)) return
-            exec.execute {
-                try {
-                    if (isRunning && !isAppInForeground) {
-                        lastSyncStartMs = SystemClock.elapsedRealtime()
-                        lastUploadedFixTime = lastLocation?.time ?: 0L
-                        syncActiveSessionToServer()
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    syncQueued.set(false)
-                    val loc = lastLocation
-                    if (loc != null && loc.time != lastUploadedFixTime &&
-                        System.currentTimeMillis() - lastMovedAtMs <= MOVING_HOLD_MS
-                    ) {
-                        requestSync(MOVING_SYNC_GAP_MS)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            syncQueued.set(false)
         }
     }
 
-    private fun syncActiveSessionToServer() {
+    private fun runBackgroundSync() {
+        if (!isRunning || isAppInForeground) return
         val session = SessionPrefs.getSession(this)
         if (session == null) {
             SosAlarm.clearIfActive(this)
             return
         }
+        val outcome = syncActiveSessionToServer(session)
+        if (outcome == SyncOutcome.SESSION_INVALID) {
+            return
+        }
+        trackingPolicy.onSyncResult(outcome == SyncOutcome.OK)
+        if (isRunning && !isAppInForeground && SessionPrefs.getSession(this) != null) {
+            scheduleNextSync(trackingPolicy.effectiveSyncIntervalMs())
+        }
+    }
+
+    private enum class SyncOutcome { OK, FAILED, SESSION_INVALID }
+
+    private fun syncActiveSessionToServer(session: StoredSession): SyncOutcome {
         val loc = lastLocation
         val now = System.currentTimeMillis()
 
@@ -458,14 +712,14 @@ class IsolaLocationService : Service() {
         }
 
         var conn: HttpURLConnection? = null
-        try {
+        return try {
             conn = (URL(API_SESSIONS_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 4000
                 readTimeout = 5000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "IsolaPisteAndroid/1.3")
+                setRequestProperty("User-Agent", USER_AGENT)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(payload.toString())
@@ -477,22 +731,40 @@ class IsolaLocationService : Service() {
                 if (body.isNotBlank()) {
                     processSyncAlerts(session, JSONObject(body))
                 }
+                SyncOutcome.OK
             } else if (code == 401 || code == 404 || code == 410) {
+                try { conn.errorStream?.close() } catch (_: Exception) {}
                 SessionPrefs.clearSession(this)
                 SosAlarm.clear(this)
                 seenMessageIds.clear()
                 seenPingIds.clear()
                 alertsInitialized = false
                 alertsSessionCode = null
-                updateNotification()
-            }
-            if (code != 200) {
+                mainHandler.post {
+                    if (!isRunning) return@post
+                    val dec = trackingPolicy.onSosChanged(false, SystemClock.elapsedRealtime())
+                    applyTrackingDecision(dec)
+                    maybeUpdateNotification(force = true)
+                }
+                SyncOutcome.SESSION_INVALID
+            } else {
                 try { conn.errorStream?.close() } catch (_: Exception) {}
+                SyncOutcome.FAILED
             }
         } catch (_: Exception) {
-            // Network unavailable on slope — retry automatically on next tick
+            // Network unavailable on slope — retry automatically with backoff
             conn?.disconnect()
+            SyncOutcome.FAILED
         }
+    }
+
+    private fun hasAnyActiveSos(pings: JSONArray?): Boolean {
+        if (pings == null) return false
+        for (i in 0 until pings.length()) {
+            val p = pings.optJSONObject(i) ?: continue
+            if (SosAlarm.isSos(p)) return true
+        }
+        return false
     }
 
     private fun processSyncAlerts(session: StoredSession, data: JSONObject) {
@@ -519,6 +791,15 @@ class IsolaLocationService : Service() {
         val messagesArr = data.optJSONArray("messages")
         val pingsArr = data.optJSONArray("pings")
         SosAlarm.onSync(this, session.memberId, pingsArr, memberNames)
+
+        val anySos = hasAnyActiveSos(pingsArr)
+        if (anySos != trackingPolicy.sosActive) {
+            mainHandler.post {
+                if (!isRunning) return@post
+                val decision = trackingPolicy.onSosChanged(anySos, SystemClock.elapsedRealtime())
+                applyTrackingDecision(decision)
+            }
+        }
 
         if (!alertsInitialized) {
             // First sync after service start or session change: seed seen IDs without spamming old history
@@ -645,7 +926,26 @@ class IsolaLocationService : Service() {
         manager.createNotificationChannel(alertChannel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotificationSubtitle(): String {
+        val session = SessionPrefs.getSession(this)
+        val loc = lastLocation
+        return buildString {
+            if (session != null) {
+                append("Session ")
+                append(session.code)
+                append(" · Suivi actif")
+            } else {
+                append(getString(R.string.notif_text_default))
+            }
+            if (loc != null && loc.hasAltitude() && loc.altitude > 500) {
+                append(" · ")
+                append(loc.altitude.roundToInt())
+                append(" m")
+            }
+        }
+    }
+
+    private fun buildNotification(subtitle: String = buildNotificationSubtitle()): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -666,23 +966,6 @@ class IsolaLocationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val session = SessionPrefs.getSession(this)
-        val loc = lastLocation
-        val subtitle = buildString {
-            if (session != null) {
-                append("Session ")
-                append(session.code)
-                append(" · Suivi actif")
-            } else {
-                append(getString(R.string.notif_text_default))
-            }
-            if (loc != null && loc.hasAltitude() && loc.altitude > 500) {
-                append(" · ")
-                append(loc.altitude.roundToInt())
-                append(" m")
-            }
-        }
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_isola)
             .setContentTitle(getString(R.string.notif_title))
@@ -698,8 +981,16 @@ class IsolaLocationService : Service() {
             .build()
     }
 
-    private fun updateNotification() {
+    private fun maybeUpdateNotification(force: Boolean) {
+        val subtitle = buildNotificationSubtitle()
+        val elapsed = SystemClock.elapsedRealtime()
+        if (!force && subtitle == lastNotifSubtitle) return
+        if (!force && !isAppInForeground && lastNotifUpdateMs > 0L && elapsed - lastNotifUpdateMs < NOTIF_BG_MIN_GAP_MS) {
+            return
+        }
+        lastNotifSubtitle = subtitle
+        lastNotifUpdateMs = elapsed
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        manager.notify(NOTIFICATION_ID, buildNotification(subtitle))
     }
 }

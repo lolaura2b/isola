@@ -42,6 +42,7 @@ import {
 } from "@/lib/sessions-types";
 import { SKIER_BG } from "@/lib/ski";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
+import { useVisibleClock } from "@/lib/use-visible-clock";
 
 const LEVEL_SHORT: { id: SkierLevel; label: string }[] = [
   { id: "all", label: "Tous niveaux" },
@@ -166,7 +167,7 @@ export function FriendActionSheet({
   const [sendingDm, setSendingDm] = useState(false);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState(effectiveName);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useVisibleClock(5000);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -223,11 +224,6 @@ export function FriendActionSheet({
   useEffect(() => {
     setAliasDraft(effectiveName);
   }, [effectiveName, friend.id]);
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 5000);
-    return () => window.clearInterval(t);
-  }, []);
 
   useEffect(() => {
     const thread = dmThreadRef.current;

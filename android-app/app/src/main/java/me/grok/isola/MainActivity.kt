@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        IsolaLocationService.isAppInForeground = true
+        IsolaLocationService.onAppForegrounded()
         SosAlarm.clear(this)
         IsolaLocationService.locationCallback = { loc ->
             runOnUiThread { pushLocationToWebView(loc) }
@@ -119,7 +119,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        IsolaLocationService.isAppInForeground = false
         IsolaLocationService.locationCallback = null
         IsolaLocationService.stateCallback = null
         pushForegroundToWebView(false)
@@ -157,7 +156,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString IsolaPisteAndroid/1.5"
+            userAgentString = "$userAgentString IsolaPisteAndroid/1.6"
         }
 
         webView.addJavascriptInterface(IsolaNativeBridge(), "IsolaNative")
@@ -391,10 +390,21 @@ class MainActivity : AppCompatActivity() {
                 };
               }
 
+              var backupWatchIds = new Map();
+              var origClearFn = null;
+              function clearAllBackupWatches() {
+                if (!origClearFn || backupWatchIds.size === 0) return;
+                backupWatchIds.forEach(function(bId) {
+                  try { origClearFn(bId); } catch (e) {}
+                });
+                backupWatchIds.clear();
+              }
+
               window.__isolaPushNativeFix = function(fix) {
                 if (!fix || typeof fix.lat !== 'number' || typeof fix.lon !== 'number') return;
                 var pos = toGeoPosition(fix);
                 lastNativePos = pos;
+                clearAllBackupWatches();
                 if (typeof window.__isolaNativeLocation === 'function') {
                   try { window.__isolaNativeLocation(fix); } catch (e) {}
                 }
@@ -407,31 +417,37 @@ class MainActivity : AppCompatActivity() {
                 var origWatch = navigator.geolocation.watchPosition.bind(navigator.geolocation);
                 var origClear = navigator.geolocation.clearWatch.bind(navigator.geolocation);
                 var origGet = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation);
+                origClearFn = origClear;
 
                 navigator.geolocation.watchPosition = function(success, error, options) {
+                  var nativeRunning = false;
                   try {
                     if (window.IsolaNative && window.IsolaNative.setTrackingEnabled) {
                       window.IsolaNative.setTrackingEnabled(true);
+                    }
+                    if (window.IsolaNative && window.IsolaNative.isTrackingEnabled) {
+                      nativeRunning = !!window.IsolaNative.isTrackingEnabled();
                     }
                   } catch (e) {}
                   var id = nextWatchId++;
                   watchers.set(id, success);
                   if (lastNativePos) {
                     setTimeout(function() { try { success(lastNativePos); } catch (e) {} }, 0);
+                  } else if (!nativeRunning) {
+                    // Only start browser backup if native GPS service is not running; cleared on first native fix
+                    var backupId = origWatch(function(p) {
+                      if (!lastNativePos) success(p);
+                    }, function() {}, options);
+                    backupWatchIds.set(id, backupId);
                   }
-                  // Also keep browser geolocation as backup if native hasn't locked yet
-                  var backupId = origWatch(function(p) {
-                    if (!lastNativePos) success(p);
-                  }, function() {}, options);
-                  watchers.set(-id, backupId);
                   return id;
                 };
 
                 navigator.geolocation.clearWatch = function(id) {
                   watchers.delete(id);
-                  var backupId = watchers.get(-id);
+                  var backupId = backupWatchIds.get(id);
                   if (backupId != null) {
-                    watchers.delete(-id);
+                    backupWatchIds.delete(id);
                     try { origClear(backupId); } catch (e) {}
                   }
                 };
@@ -486,7 +502,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setSession(json: String?) {
             SessionPrefs.saveSession(this@MainActivity, json)
-            IsolaLocationService.refreshNotification(this@MainActivity)
+            IsolaLocationService.onSessionChanged(this@MainActivity)
         }
 
         @JavascriptInterface
@@ -548,6 +564,39 @@ class MainActivity : AppCompatActivity() {
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         startActivity(Intent.createChooser(intent, "Partager mon récap"))
+                    } catch (_: Exception) {}
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /** Android 1.6+: opens the Android share sheet with a file. Content is base64. */
+        @JavascriptInterface
+        fun shareFile(fileName: String?, mime: String?, base64: String?): Boolean {
+            return try {
+                if (base64.isNullOrEmpty() || base64.length > 20_000_000) return false
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                if (bytes.isEmpty()) return false
+                val dir = File(cacheDir, "shared").apply { mkdirs() }
+                dir.listFiles()?.forEach { it.delete() }
+                val safe = (fileName ?: "").replace(Regex("[^A-Za-z0-9._-]"), "").take(80)
+                val name = if (safe.length > 2) safe else "isola-trace.json"
+                val file = File(dir, name)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+                val type = mime?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) } ?: "application/octet-stream"
+                runOnUiThread {
+                    try {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            this.type = type
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, name)
+                            clipData = ClipData.newRawUri(name, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(intent, "Partager"))
                     } catch (_: Exception) {}
                 }
                 true

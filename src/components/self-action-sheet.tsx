@@ -28,6 +28,7 @@ import {
 } from "@/lib/resort-status-client";
 import { SELF_NAME_MAX_LENGTH, type SelfProfile } from "@/lib/self-profile";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
+import { useVisibleClock } from "@/lib/use-visible-clock";
 
 export type SelfGpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
@@ -157,7 +158,7 @@ export function SelfActionSheet({
   const [draftAvatar, setDraftAvatar] = useState<AvatarId | null>(profile.avatar);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useVisibleClock(5000);
 
   useEffect(() => {
     if (!editing) {
@@ -165,11 +166,6 @@ export function SelfActionSheet({
       setDraftAvatar(profile.avatar);
     }
   }, [profile.name, profile.avatar, editing]);
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 5000);
-    return () => window.clearInterval(t);
-  }, []);
 
   useEffect(() => {
     if (!savedMsg) return;
