@@ -16,7 +16,7 @@ const tabs: { key: NavKey; label: string }[] = [
 
 function Icon({ name }: { name: NavKey }) {
   const Glyph = { carte: MapIcon, domaine: Compass, amis: Users, sortie: Activity }[name];
-  return <Glyph className="fn-svg" size={28} strokeWidth={2.5} aria-hidden="true" />;
+  return <Glyph className="fn-svg" size={22} strokeWidth={2.2} aria-hidden="true" />;
 }
 
 export default function FriendlyBottomNav({
@@ -88,7 +88,7 @@ export default function FriendlyBottomNav({
                               style={{ zIndex: 3 - i } as CSSProperties}
                             >
                               {glyph.avatarId ? (
-                                <AvatarFace id={glyph.avatarId} size={36} />
+                                <AvatarFace id={glyph.avatarId} size={23} />
                               ) : (
                                 <span className="fn-initial">{glyph.text}</span>
                               )}

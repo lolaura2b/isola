@@ -496,7 +496,7 @@ export function SkiApp() {
       setSheet({ kind: "detail", item });
       const vh = typeof window !== "undefined" ? window.innerHeight : 780;
       // Reserve bottom space for the compact ~37dvh sheet + bottom navigation so the highlighted piste sits centered above it
-      const navHeight = document.querySelector<HTMLElement>(".fn-nav")?.offsetHeight || 84;
+      const navHeight = document.querySelector<HTMLElement>(".fn-nav")?.offsetHeight || 60;
       const bottomPad = Math.round(vh * 0.37) + navHeight;
       triggerFocus({
         bounds: boundsOfCatalogItem(item),
@@ -1262,7 +1262,7 @@ export function SkiApp() {
         {sheet?.kind === "domain" && (
           <div
             style={domainSheetDrag.dragStyle}
-            className="pointer-events-auto mx-auto flex max-h-[min(80dvh,calc(100dvh_-_var(--fn-space,_84px)_-_8px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
+            className="pointer-events-auto mx-auto flex max-h-[min(80dvh,calc(100dvh_-_var(--fn-space,_60px)_-_8px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
           >
             <div
               {...domainSheetDrag.dragHandlers}
@@ -1564,7 +1564,7 @@ export function SkiApp() {
         {sheet?.kind === "outing" && (
           <div
             style={outingSheetDrag.dragStyle}
-            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh_-_84px_-_var(--fn-space,_84px))]" : "max-h-[calc(100dvh_-_104px_-_var(--fn-space,_84px))]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
+            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh_-_84px_-_var(--fn-space,_60px))]" : "max-h-[calc(100dvh_-_104px_-_var(--fn-space,_60px))]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
           >
             <div
               {...outingSheetDrag.dragHandlers}

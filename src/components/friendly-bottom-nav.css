@@ -1,5 +1,5 @@
 [data-friendly-nav] {
-  --fn-space: calc(84px + env(safe-area-inset-bottom));
+  --fn-space: calc(60px + env(safe-area-inset-bottom));
   --fn-shift: calc(var(--fn-space) - 66px);
 }
 [data-friendly-nav] .fn-sheets {
@@ -26,11 +26,11 @@
   position: relative;
   pointer-events: auto;
   background: #fff;
-  border-radius: 28px 28px 0 0;
-  padding: 7px 7px calc(7px + env(safe-area-inset-bottom));
+  border-radius: 16px 16px 0 0;
+  padding: 0 0 env(safe-area-inset-bottom);
   box-shadow:
-    0 -6px 24px rgb(11 31 58 / 0.13),
-    0 0 0 1px rgb(11 31 58 / 0.05);
+    0 -2px 10px rgb(11 31 58 / 0.07),
+    0 0 0 1px rgb(11 31 58 / 0.04);
 }
 .fn-grid {
   position: relative;
@@ -38,14 +38,17 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   max-width: 512px;
   margin: auto;
-  gap: 5px;
-  height: 70px;
+  height: 60px;
 }
 .fn-tab {
   --fn-color: #0b1f3a;
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
   min-width: 0;
-  min-height: 56px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -71,34 +74,37 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 100%;
-  border-radius: 22px;
+  gap: 2px;
+  width: calc(100% - 10px);
+  max-width: 80px;
+  height: 46px;
+  padding: 0 6px;
+  border-radius: 14px;
   transition:
     transform 140ms ease,
     background-color 180ms ease;
 }
 .fn-tab:active .fn-content {
-  transform: scale(0.94);
+  transform: scale(0.96);
 }
 .fn-tab:focus-visible {
-  outline: 3px solid #38bdf8;
-  outline-offset: 1px;
-  border-radius: 22px;
+  outline: 2px solid #38bdf8;
+  outline-offset: -3px;
+  border-radius: 14px;
 }
 .fn-icon {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 30px;
+  width: 22px;
+  height: 23px;
   flex-shrink: 0;
 }
 .fn-svg {
   display: block;
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   overflow: visible;
   fill: currentColor;
   fill-opacity: 0.18;
@@ -107,10 +113,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  font-size: 13px;
-  line-height: 17px;
-  font-weight: 650;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 14px;
+  font-weight: 600;
   white-space: nowrap;
 }
 .is-active.fn-tab {
@@ -118,12 +124,10 @@
 }
 .is-active .fn-content {
   background: var(--fn-color);
-  box-shadow:
-    0 4px 10px color-mix(in srgb, var(--fn-color) 26%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 0.18);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--fn-color) 20%, transparent);
 }
 .is-active .fn-label {
-  font-weight: 750;
+  font-weight: 700;
 }
 .is-active .fn-svg {
   fill-opacity: 0.3;
@@ -132,15 +136,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
   border-radius: 99px;
   background: #fff0e3;
   color: #a33d0c;
-  font-size: 11.5px;
+  font-size: 9.5px;
   line-height: 1;
-  font-weight: 750;
+  font-weight: 700;
 }
 .is-active .fn-count {
   background: #fff;
@@ -148,36 +152,33 @@
 }
 .fn-unread {
   position: absolute;
-  top: -8px;
-  right: -17px;
+  top: -4px;
+  right: -11px;
   z-index: 5;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: 21px;
-  height: 21px;
-  padding: 0 5px;
-  border: 2px solid #fff;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border: 1.5px solid #fff;
   border-radius: 99px;
   background: #dc2626;
   color: #fff;
-  font-size: 11px;
+  font-size: 9px;
   line-height: 1;
-  font-weight: 800;
-  box-shadow:
-    0 0 0 0.5px rgb(11 31 58 / 0.08),
-    0 1px 4px rgb(11 31 58 / 0.18);
+  font-weight: 700;
 }
 .fn-recording {
   position: absolute;
-  top: -3px;
-  right: -7px;
+  top: -1px;
+  right: -4px;
   z-index: 5;
   display: grid;
   place-items: center;
-  width: 15px;
-  height: 15px;
-  border: 2.5px solid #fff;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #fff;
   border-radius: 50%;
   background: #ef233c;
 }
@@ -189,8 +190,9 @@
   background: #ef233c;
 }
 .fn-has-avatars {
-  --fn-avatar-size: 34px;
+  --fn-avatar-size: 23px;
   width: auto;
+  height: 23px;
 }
 .fn-avatars {
   display: flex;
@@ -207,13 +209,13 @@
   box-sizing: border-box;
   width: var(--fn-avatar-size);
   height: var(--fn-avatar-size);
-  border: 2px solid #fff;
+  border: 1.5px solid #fff;
   border-radius: 50%;
   background: #fff0e3;
-  box-shadow: 0 1px 4px rgb(11 31 58 / 0.18);
+  box-shadow: 0 1px 2px rgb(11 31 58 / 0.14);
 }
 .fn-avatar + .fn-avatar {
-  margin-left: -9px;
+  margin-left: -6px;
 }
 .fn-avatar svg {
   display: block;
@@ -221,44 +223,31 @@
   height: 100%;
 }
 .is-active .fn-avatar {
-  box-shadow: 0 2px 5px rgb(92 33 5 / 0.28);
+  box-shadow: 0 1px 2px rgb(92 33 5 / 0.28);
 }
 .fn-initial {
-  font-size: 14px;
-  font-weight: 750;
+  font-size: 10px;
+  font-weight: 700;
   color: #0b1f3a;
 }
 .fn-has-avatars .fn-unread {
-  right: -12px;
-  top: -5px;
+  right: -10px;
+  top: -4px;
 }
 .fn-has-avatars:has([data-count="3"]) {
-  --fn-avatar-size: 31px;
+  --fn-avatar-size: 22px;
 }
 .fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
-  margin-left: -12px;
+  margin-left: -8px;
 }
 
 @media (max-width: 374px) {
+  .fn-content {
+    width: calc(100% - 6px);
+    padding-inline: 2px;
+  }
   .fn-label {
-    font-size: 12.5px;
-  }
-  .fn-has-avatars {
-    --fn-avatar-size: 31px;
-  }
-  .fn-avatar + .fn-avatar {
-    margin-left: -10px;
-  }
-  .fn-has-avatars:has([data-count="3"]) {
-    --fn-avatar-size: 28px;
-  }
-  .fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
-    margin-left: -13px;
-  }
-  .fn-has-avatars .fn-unread {
-    right: -8px;
-  }
-  .fn-amis .fn-label {
+    font-size: 11px;
     gap: 2px;
   }
 }
@@ -274,14 +263,16 @@
 /* Very narrow phones: keep even a wide unread badge inside the orange pill. */
 @media (max-width: 339px) {
   .fn-has-avatars:has(.fn-unread):has([data-count="3"]) .fn-avatars {
-    transform: translateX(-4px);
+    transform: translateX(-3px);
   }
   .fn-has-avatars:has([data-count="3"]) {
-    --fn-avatar-size: 27px;
+    --fn-avatar-size: 21px;
+  }
+  .fn-avatars[data-count="3"] .fn-avatar + .fn-avatar {
+    margin-left: -9px;
   }
   .fn-has-avatars .fn-unread {
-    right: -3px;
-    top: -7px;
-    padding-inline: 3px;
+    right: -5px;
+    padding-inline: 2px;
   }
 }

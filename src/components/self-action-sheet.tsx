@@ -231,7 +231,7 @@ export function SelfActionSheet({
     <div
       style={dragStyle}
       className={`pointer-events-auto mx-auto flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-[#d9e5f2] bg-white/98 text-[#0b1f3a] shadow-[0_-12px_36px_rgba(11,31,58,0.18)] backdrop-blur-md transition-[max-height] duration-200 ease-out ${
-        expanded ? "max-h-[min(86dvh,calc(100dvh_-_var(--fn-space,_84px)_-_8px_-_env(safe-area-inset-top)))]" : "max-h-[min(76dvh,calc(100dvh_-_var(--fn-space,_84px)_-_8px_-_env(safe-area-inset-top)))]"
+        expanded ? "max-h-[min(86dvh,calc(100dvh_-_var(--fn-space,_60px)_-_8px_-_env(safe-area-inset-top)))]" : "max-h-[min(76dvh,calc(100dvh_-_var(--fn-space,_60px)_-_8px_-_env(safe-area-inset-top)))]"
       }`}
     >
       {/* Draggable Handle + Header */}
