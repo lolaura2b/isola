@@ -289,6 +289,36 @@ describe("recap", () => {
     assert.equal(r.totalMs, 3 * 3_600_000);
   });
 
+  it("counts every lift ride, including consecutive and repeated lifts", () => {
+    const seq: ["piste" | "lift", string][] = [
+      ["lift", "Pelevos"],
+      ["lift", "Marmottes"],
+      ["piste", "Grizli"],
+      ["piste", "Louveteau"],
+      ["lift", "Pelevos"],
+      ["piste", "Grizli"],
+    ];
+    const visits = seq.map(([k, n], i) => visit(k, n, i));
+    const d: OutingDay = { ...newDay(T0), visits };
+    const before = structuredClone(d);
+    const now = T0 + 3 * 3_600_000;
+    assert.equal(recapOf(newDay(T0), now).liftRides, 0);
+    assert.equal(
+      recapOf({ ...d, visits: visits.filter((v) => v.kind === "piste") }, now).liftRides,
+      0,
+    );
+    assert.equal(recapOf({ ...d, visits: visits.slice(0, 1) }, now).liftRides, 1);
+    const r = recapOf(d, now);
+    assert.equal(r.liftRides, 3);
+    assert.equal(r.descents, 2);
+    assert.deepEqual(d, before);
+
+    const store = memStore();
+    assert.ok(saveJournal(store, { ...emptyJournal(), days: { [d.day]: d } }));
+    const loaded = todayOf(loadJournal(store, now), now)!;
+    assert.equal(recapOf(loaded, now).liftRides, 3);
+  });
+
   it("ignores brief flickers onto a neighbouring piste", () => {
     const fixes = ride("piste", "Grizli", T0, 6);
     const other = feature("piste", "Louveteau").match;
