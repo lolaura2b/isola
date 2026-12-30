@@ -16,7 +16,10 @@ import {
   Trash2,
   Trophy,
 } from "lucide-react";
+import { DayReplayModal } from "@/components/day-replay-modal";
 import { LiftIcon } from "@/components/route-icons";
+import { hasReplayableVisits } from "@/lib/day-replay";
+import type { SelfProfile } from "@/lib/self-profile";
 import { formatDuration, formatKm, formatKmh, project } from "@/lib/geo";
 import { resort, type Difficulty } from "@/lib/network";
 import {
@@ -288,16 +291,20 @@ function FeatureList({
 function RecapView({
   day,
   now,
+  selfProfile,
   onBack,
   onDelete,
 }: {
   day: OutingDay;
   now: number;
+  selfProfile?: SelfProfile;
   onBack: () => void;
   onDelete: () => void;
 }) {
   const r = recapOf(day, now);
   const [confirm, setConfirm] = useState(false);
+  const [replaying, setReplaying] = useState(false);
+  const canReplay = useMemo(() => hasReplayableVisits(day), [day]);
   const end = day.endedAt ?? (day.status === "running" ? now : day.lastSeenAt);
   return (
     <div className="space-y-2.5">
@@ -368,6 +375,26 @@ function RecapView({
       </div>
 
       <ShareRecapButton r={r} hours={formatClock(day.startedAt) + " – " + formatClock(end)} />
+
+      {canReplay && (
+        <button
+          type="button"
+          onClick={() => setReplaying(true)}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-[#d9e5f2] bg-[#f4f8fc] text-sm font-bold text-[#0b1f3a] active:scale-[0.98]"
+        >
+          <Play className="size-4 fill-current text-[#0369a1]" />
+          Rejouer ma journée
+        </button>
+      )}
+
+      {replaying && (
+        <DayReplayModal
+          day={day}
+          now={now}
+          profile={selfProfile}
+          onClose={() => setReplaying(false)}
+        />
+      )}
 
       <FeatureList
         title="Pistes faites"
@@ -560,6 +587,7 @@ export function OutingPanel({
   now: clock,
   gpsEnabled,
   inSession,
+  selfProfile,
   onStart,
   onPause,
   onFinish,
@@ -571,6 +599,7 @@ export function OutingPanel({
   now: number;
   gpsEnabled: boolean;
   inSession: boolean;
+  selfProfile?: SelfProfile;
   onStart: () => void;
   onPause: () => void;
   onFinish: () => void;
@@ -598,6 +627,7 @@ export function OutingPanel({
           key={opened.day}
           day={opened}
           now={now}
+          selfProfile={selfProfile}
           onBack={() => setOpenDay(null)}
           onDelete={() => {
             onDelete(opened.day);

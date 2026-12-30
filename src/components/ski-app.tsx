@@ -1591,6 +1591,7 @@ export function SkiApp() {
                 now={outings.now}
                 gpsEnabled={gpsEnabled}
                 inSession={Boolean(session.creds)}
+                selfProfile={selfProfile}
                 onStart={() => {
                   if (!gpsEnabled) setGpsEnabled(true);
                   outings.start();
