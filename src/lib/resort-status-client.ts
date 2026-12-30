@@ -35,6 +35,8 @@ export type ResortStatusPayload = {
 
 export const CLIENT_REFRESH_MS = 3 * 60 * 60 * 1000;
 export const RESORT_STATUS_REFRESH_MS = CLIENT_REFRESH_MS;
+/** When the app comes back to the foreground, refresh if the last bulletin is older than this. */
+export const RESUME_REFRESH_MS = 15 * 60 * 1000;
 
 export const STATUS_LABEL: Record<LiveStatusOrUnknown, string> = {
   open: "Ouvert",
@@ -91,7 +93,7 @@ function isPayload(value: unknown): value is ResortStatusPayload {
   );
 }
 
-/** Fetches /api/resort-status on mount, then every 3 hours or on manual refresh. */
+/** Fetches /api/resort-status on mount, on return to the app (if older than 15 min), every 3 hours, or on manual refresh (fresh from Lumiplan). */
 export function useResortStatus(): {
   status: ResortStatusPayload | null;
   refresh: () => void;
@@ -107,16 +109,21 @@ export function useResortStatus(): {
     let controller: AbortController | null = null;
     let timer: number | undefined;
     let lastSuccess: number | null = null;
+    let pendingManual = false;
 
-    const isDue = () => lastSuccess === null || Date.now() - lastSuccess >= CLIENT_REFRESH_MS;
+    const isDue = () => lastSuccess === null || Date.now() - lastSuccess >= RESUME_REFRESH_MS;
 
     const load = async (manual = false) => {
-      if (controller) return;
+      if (controller) {
+        // A tap while another load is running is honoured right after it.
+        if (manual) pendingManual = true;
+        return;
+      }
       controller = new AbortController();
       window.clearTimeout(timer);
       setRefreshing(true);
       try {
-        const res = await fetch("/api/resort-status", {
+        const res = await fetch(manual ? "/api/resort-status?fresh=1" : "/api/resort-status", {
           signal: controller.signal,
           headers: { Accept: "application/json" },
           ...(manual ? { cache: "no-store" as RequestCache } : {}),
@@ -131,7 +138,10 @@ export function useResortStatus(): {
         // Keep the last known status; the next refresh will retry.
       } finally {
         controller = null;
-        if (!cancelled) {
+        if (!cancelled && pendingManual) {
+          pendingManual = false;
+          void load(true);
+        } else if (!cancelled) {
           setRefreshing(false);
           const remaining = lastSuccess === null ? 0 : CLIENT_REFRESH_MS - (Date.now() - lastSuccess);
           timer = window.setTimeout(

@@ -1,13 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getResortStatus } from "@/lib/lumiplan-status";
+import { getResortStatus, RESORT_STATUS_FORCE_MIN_AGE_MS } from "@/lib/lumiplan-status";
 
-const handle = async () => {
-  const status = await getResortStatus();
+const handle = async ({ request }: { request: Request }) => {
+  const fresh = new URL(request.url).searchParams.get("fresh") === "1";
+  const status = await getResortStatus(
+    fresh ? { force: true, forceMaxAgeMs: RESORT_STATUS_FORCE_MIN_AGE_MS } : {},
+  );
   return new Response(JSON.stringify(status), {
     status: 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": status.stale ? "no-store" : "public, max-age=60",
+      "Cache-Control": fresh || status.stale ? "no-store" : "public, max-age=60",
     },
   });
 };
