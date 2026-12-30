@@ -260,6 +260,21 @@ export function SkiApp() {
     }
   }, []);
 
+  // Pause CSS animations while the page is hidden to save battery
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncHidden = () => {
+      document.documentElement.dataset.pageHidden =
+        document.visibilityState === "hidden" ? "1" : "";
+    };
+    syncHidden();
+    document.addEventListener("visibilitychange", syncHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", syncHidden);
+      delete document.documentElement.dataset.pageHidden;
+    };
+  }, []);
+
   // Optional native Android ForegroundService bridge (no-op in normal browsers)
   useEffect(() => {
     const native = getIsolaNative();
@@ -270,7 +285,10 @@ export function SkiApp() {
     window.__isolaNativeTrackingState = (active: boolean) => {
       setGpsEnabled(active);
     };
-    window.__isolaNativeForeground = () => {
+    window.__isolaNativeForeground = (active: boolean) => {
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset.pageHidden = active ? "" : "1";
+      }
       window.dispatchEvent(new Event("isola-native-foreground"));
     };
     return () => {
@@ -390,10 +408,23 @@ export function SkiApp() {
       });
     };
 
+    const stopBrowserWatch = () => {
+      if (watchId != null) {
+        clearWatch(watchId);
+        watchId = null;
+      }
+      if (retryTimer != null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
     if (native) {
       // Listen to the Android GPS directly, even if the watcher started before the bridge was ready.
+      setGpsStatus((prev) => (prev === "live" ? "live" : "searching"));
       window.__isolaNativeLocation = (f) => {
         lastNativeAt = Date.now();
+        stopBrowserWatch();
         handlePosition({
           coords: {
             longitude: f.lon,
@@ -438,13 +469,15 @@ export function SkiApp() {
       );
     };
 
-    startWatch();
+    // Only run browser watchPosition when native Android GPS is not available
+    if (!native) {
+      startWatch();
+    }
 
     return () => {
       cancelled = true;
       if (native) delete window.__isolaNativeLocation;
-      if (watchId != null) clearWatch(watchId);
-      if (retryTimer != null) window.clearTimeout(retryTimer);
+      stopBrowserWatch();
     };
   }, [gpsEnabled]);
 

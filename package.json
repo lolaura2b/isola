@@ -16,7 +16,7 @@
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/preview-path-prefix.test.ts src/lib/lift-specs.test.ts src/lib/domain-helpers.test.ts src/lib/friend-status.test.ts src/lib/sessions.server.test.ts src/lib/routing-meetup.test.ts src/lib/map-view.test.ts src/lib/avatars.test.ts src/lib/official-map-warp.test.ts src/lib/official-map-snap.test.ts src/lib/lumiplan-status.test.ts src/lib/routing.test.ts src/lib/live-sync.test.ts src/lib/direction-arrows.test.ts src/lib/rdv.test.ts src/lib/day-replay.test.ts",
+    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/preview-path-prefix.test.ts src/lib/lift-specs.test.ts src/lib/domain-helpers.test.ts src/lib/friend-status.test.ts src/lib/sessions.server.test.ts src/lib/routing-meetup.test.ts src/lib/map-view.test.ts src/lib/avatars.test.ts src/lib/official-map-warp.test.ts src/lib/official-map-snap.test.ts src/lib/lumiplan-status.test.ts src/lib/routing.test.ts src/lib/live-sync.test.ts src/lib/direction-arrows.test.ts src/lib/rdv.test.ts src/lib/day-replay.test.ts src/lib/adaptive-tracking.test.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

@@ -32,6 +32,7 @@ import { SKIER_BG, normalizeCode } from "@/lib/ski";
 import { activeSos, isSos, pingGlyph } from "@/lib/sos";
 import { SosControl } from "@/components/sos";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
+import { useVisibleClock } from "@/lib/use-visible-clock";
 
 function AvatarPicker({
   value,
@@ -148,7 +149,7 @@ export function FriendsSheet({
   );
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSavedToast, setProfileSavedToast] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useVisibleClock(15000);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const { dragStyle, dragHandlers } = useSheetDrag({
@@ -165,11 +166,6 @@ export function FriendsSheet({
       setProfileAvatar((creds.avatar as AvatarId | null | undefined) ?? defaultAvatar);
     }
   }, [creds, defaultAvatar]);
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 15000);
-    return () => window.clearInterval(t);
-  }, []);
 
   useEffect(() => {
     onChatOpenChange(Boolean(creds && tab === "chat"));

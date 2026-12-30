@@ -94,7 +94,15 @@ export function useOutings() {
     setJournal(loaded);
     drain(true);
     commit(rollover(ref.current, Date.now()), true);
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer != null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
     const onHide = () => {
+      stopTimer();
       drain();
       flush();
     };
@@ -105,15 +113,33 @@ export function useOutings() {
       commit(rollover(ref.current, t), true);
       flush();
     };
-    const timer = window.setInterval(tick, 15_000);
-    document.addEventListener("visibilitychange", onHide);
+    const startTimer = () => {
+      if (timer != null) return;
+      timer = window.setInterval(tick, 15_000);
+    };
+    const onVis = () => {
+      if (document.visibilityState === "hidden") {
+        onHide();
+      } else {
+        tick();
+        startTimer();
+      }
+    };
+    const onNativeForeground = () => {
+      if (document.visibilityState !== "hidden") {
+        tick();
+        startTimer();
+      }
+    };
+    if (document.visibilityState !== "hidden") startTimer();
+    document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pagehide", onHide);
-    window.addEventListener("isola-native-foreground", tick);
+    window.addEventListener("isola-native-foreground", onNativeForeground);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onHide);
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pagehide", onHide);
-      window.removeEventListener("isola-native-foreground", tick);
+      window.removeEventListener("isola-native-foreground", onNativeForeground);
       flush();
     };
   }, [commit, drain, flush]);

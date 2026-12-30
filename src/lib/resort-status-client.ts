@@ -155,19 +155,30 @@ export function useResortStatus(): {
           void load(true);
         } else if (!cancelled) {
           setRefreshing(false);
-          const remaining = lastSuccess === null ? 0 : CLIENT_REFRESH_MS - (Date.now() - lastSuccess);
-          timer = window.setTimeout(
-            () => void load(),
-            remaining > 0 ? Math.min(remaining, CLIENT_REFRESH_MS) : CLIENT_REFRESH_MS,
-          );
+          scheduleNext();
         }
       }
+    };
+
+    const scheduleNext = () => {
+      window.clearTimeout(timer);
+      if (cancelled || document.visibilityState !== "visible") return;
+      const remaining = lastSuccess === null ? 0 : CLIENT_REFRESH_MS - (Date.now() - lastSuccess);
+      timer = window.setTimeout(
+        () => void load(),
+        remaining > 0 ? Math.min(remaining, CLIENT_REFRESH_MS) : CLIENT_REFRESH_MS,
+      );
     };
 
     refreshRef.current = () => void load(true);
     void load();
     const onVisible = () => {
-      if (document.visibilityState === "visible" && isDue()) void load();
+      if (document.visibilityState === "visible") {
+        if (isDue()) void load();
+        else scheduleNext();
+      } else {
+        window.clearTimeout(timer);
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
