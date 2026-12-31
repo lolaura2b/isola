@@ -56,7 +56,11 @@ function hit(s: Sample, id: string): LiveProjection {
   return h;
 }
 
-export function toLiveMatch(segId: string | null | undefined, lon: number, lat: number): Match | null {
+export function toLiveMatch(
+  segId: string | null | undefined,
+  lon: number,
+  lat: number,
+): Match | null {
   if (!segId) return null;
   const seg = segmentById(segId);
   if (!seg) return null;
@@ -74,109 +78,111 @@ export function toLiveMatch(segId: string | null | undefined, lon: number, lat: 
   };
 }
 
-type MotionMode = "board" | "recover";
+function pisteWins(window: readonly Sample[], liftId: string): boolean {
+  const a = window[0];
+  const cur = window[window.length - 1];
+  const liftFit = window.reduce((sum, w) => sum + hit(w, liftId).dist, 0) / window.length;
 
-function liftMotion(
-  samples: readonly Sample[],
-  liftId: string,
-  mode: MotionMode,
-  since: number,
-): boolean {
+  for (const h of cur.hits.values()) {
+    if (h.seg.kind === "lift" || h.dist > 40) continue;
+    const start = hit(a, h.seg.id);
+    const progress = h.along - start.along;
+    const disp = distance(a, cur);
+    const descending = progress >= disp * 0.7 && h.ele < start.ele - 2;
+    const twoWay = h.seg.dir === "both" && Math.abs(progress) >= disp * 0.7;
+    if (!descending && !twoWay) continue;
+
+    const pisteFit = window.reduce((sum, w) => sum + hit(w, h.seg.id).dist, 0) / window.length;
+    if (pisteFit <= liftFit) return true;
+  }
+  return false;
+}
+
+function liftMotion(samples: readonly Sample[], liftId: string, since: number): boolean {
   const cur = samples[samples.length - 1];
   const c = hit(cur, liftId);
   const carpet = c.seg.aerialway === "magic_carpet";
-  const nominal = effectiveSpeedMps(c.seg);
-  const maxSpeed = Math.max(8.5, nominal + 3);
-  if (c.dist > 55) return false;
-  if (cur.speed != null && cur.acc <= 25 && cur.speed > maxSpeed + 1.5) return false;
+  const minSpeed = carpet ? 0.35 : 1.5;
+  const maxSpeed = carpet ? 2 : 7;
+  if (c.dist > 40) return false;
 
-  // Try every recent starting point, newest first, to recognise boarding quickly.
+  // Require substantial upward travel: a delayed lift label is better than a false one.
   for (let i = samples.length - 2; i >= 0; i--) {
     const a = samples[i];
     if (a.t < since) break;
     const dt = (cur.t - a.t) / 1000;
-    const maxWindow = carpet ? 40 : mode === "recover" ? 60 : 25;
-    if (dt > maxWindow) break;
-    const window = samples.slice(i);
-    const sparse = dt >= 4;
-    if (window.length < 2) continue;
-    if (window.length === 2 && !sparse) continue;
-    if (dt < (mode === "recover" ? 8 : 2)) continue;
+    if (dt > (carpet ? 60 : 45)) break;
+    if (dt < 5) continue;
 
     const h0 = hit(a, liftId);
-    const progress = c.along - h0.along;
-    const disp = distance(a, cur);
-    if (disp < 1) continue;
+    const minProgress = carpet ? 10 : 40;
+    if (c.along - h0.along < minProgress - 12) continue;
 
-    const zeroSpeeds = window.filter((s) => s.speed != null && s.speed < 0.5).length;
-    const reportedStopped = !carpet && zeroSpeeds >= Math.ceil(window.length * 0.7);
-    const unreliableSpeeds = window.filter((s) => s.speed == null || s.acc > 25).length;
-    const missingSpeeds = !carpet && unreliableSpeeds >= Math.ceil(window.length * 0.7);
-
-    let minProgress = carpet ? 7 : 8;
-    if (mode === "recover") minProgress = carpet ? 10 : 30;
-    if (reportedStopped) minProgress = Math.max(minProgress, 32);
-    if (missingSpeeds) minProgress = Math.max(minProgress, 25);
+    const window = samples.slice(i);
+    const along = window.map((w) => hit(w, liftId).along);
+    const times = window.map((w) => (w.t - a.t) / 1000);
+    const meanT = times.reduce((x, y) => x + y, 0) / times.length;
+    const meanA = along.reduce((x, y) => x + y, 0) / along.length;
+    let covariance = 0;
+    let variance = 0;
+    for (let j = 0; j < window.length; j++) {
+      covariance += (times[j] - meanT) * (along[j] - meanA);
+      variance += (times[j] - meanT) ** 2;
+    }
+    const speed = covariance / variance;
+    if (speed < minSpeed || speed > maxSpeed) continue;
+    const progress = speed * dt;
     if (progress < minProgress) continue;
 
-    const v = progress / dt;
-    const minSpeed = carpet ? 0.35 : 0.9;
-    if (v < minSpeed || v > maxSpeed) continue;
-
+    const disp = distance(a, cur);
+    if (disp < 1) continue;
     const lx = c.x - h0.x;
     const ly = c.y - h0.y;
     const ll = Math.hypot(lx, ly);
     if (ll < 1) continue;
     const alignment = ((cur.x - a.x) * lx + (cur.y - a.y) * ly) / (disp * ll);
-    if (alignment < (mode === "recover" ? 0.88 : 0.78)) continue;
+    if (alignment < 0.8) continue;
 
-    if (a.ele != null && cur.ele != null && cur.ele - a.ele < -20) continue;
-
-    let backward = 0;
-    let path = 0;
-    let corridor = true;
-    let forward = 0;
-    let backwardSteps = 0;
-    let prevAlong = h0.along;
-    for (let j = 1; j < window.length; j++) {
+    let corridorDistance = 0;
+    let maxDeviation = 0;
+    let stopped = 0;
+    const reported: number[] = [];
+    for (let j = 0; j < window.length; j++) {
       const w = window[j];
-      const hw = hit(w, liftId);
-      if (hw.dist > Math.min(60, 38 + Math.max(0, w.acc - 10) * 0.6)) {
-        corridor = false;
-        break;
+      corridorDistance += hit(w, liftId).dist;
+      maxDeviation = Math.max(
+        maxDeviation,
+        Math.abs(along[j] - (meanA + speed * (times[j] - meanT))),
+      );
+      if (w.speed != null && w.acc <= 25) {
+        reported.push(w.speed);
+        if (w.speed < 0.5) stopped++;
       }
-      const delta = hw.along - prevAlong;
-      const stepThreshold = carpet ? 0.2 : 1;
-      if (delta > stepThreshold) forward++;
-      else if (delta < -stepThreshold) {
-        backwardSteps++;
-        backward -= delta;
-      }
-      path += distance(window[j - 1], w);
-      prevAlong = hw.along;
     }
-    if (h0.dist > Math.min(60, 42 + Math.max(0, a.acc - 10))) corridor = false;
-    if (!corridor) continue;
-    if (backward > Math.max(6, progress * 0.3)) continue;
-    if (forward < 1 || backwardSteps > forward) continue;
-    if (disp / Math.max(path, 0.001) < (mode === "recover" ? 0.75 : 0.65)) continue;
+    corridorDistance /= window.length;
+    if (corridorDistance > 35 || maxDeviation > 22) continue;
 
-    // With no reliable speed, require a steady progression across the whole window.
-    if ((missingSpeeds || reportedStopped || cur.acc > 10) && window.length >= 4) {
-      const third = Math.max(1, Math.floor(window.length / 3));
-      const mean = (items: Sample[]) =>
-        items.reduce((sum, w) => sum + hit(w, liftId).along, 0) / items.length;
-      const firstMean = mean(window.slice(0, third));
-      const midMean = mean(window.slice(third, window.length - third));
-      const lastMean = mean(window.slice(window.length - third));
-      if (midMean - firstMean < progress * 0.2 || lastMean - midMean < progress * 0.2) continue;
+    if (!carpet && reported.length > 0) {
+      if (stopped > reported.length * 0.5) continue;
+      reported.sort((x, y) => x - y);
+      const median = reported[Math.floor(reported.length / 2)];
+      if (median > maxSpeed) continue;
+      if (median > 0 && median < 1.2) continue;
     }
 
-    // The latest fix must still be progressing, rather than returning after a jitter spike.
+    // Successive thirds of the window must each move up the lift.
     if (window.length >= 3) {
-      const previous = hit(window[window.length - 2], liftId);
-      if (c.along < previous.along - 3) continue;
+      const n = Math.floor(window.length / 3);
+      const avg = (xs: number[]) => xs.reduce((x, y) => x + y, 0) / xs.length;
+      const first = avg(along.slice(0, n));
+      const middle = avg(along.slice(n, window.length - n));
+      const last = avg(along.slice(window.length - n));
+      if (middle <= first || last <= middle) continue;
     }
+
+    if (c.ele < h0.ele - 2) continue;
+    if (a.ele != null && cur.ele != null && cur.ele - a.ele < -15) continue;
+    if (pisteWins(window, liftId)) continue;
     return true;
   }
   return false;
@@ -189,7 +195,7 @@ export class LiveSegmentTracker {
   private boarding = new Map<string, Boarding>();
   private unknown = true;
   private rejectedSpikes = 0;
-  private awayFromLift = 0;
+  private awaySince: number | null = null;
   private pendingGround: { id: string; count: number } | null = null;
 
   get segId(): string | null {
@@ -202,7 +208,7 @@ export class LiveSegmentTracker {
     this.boarding.clear();
     this.unknown = true;
     this.rejectedSpikes = 0;
-    this.awayFromLift = 0;
+    this.awaySince = null;
     this.pendingGround = null;
   }
 
@@ -228,8 +234,10 @@ export class LiveSegmentTracker {
         return toLiveMatch(this.current, prev.lon, prev.lat);
       } else if (
         dtMs <= LONG_GAP_MS &&
-        Math.hypot(project(input.lon, input.lat).x - prev.x, project(input.lon, input.lat).y - prev.y) >
-          Math.max(100, (dtMs / 1000) * 36 + (finite(input.accuracy) ? input.accuracy : 10) * 2)
+        Math.hypot(
+          project(input.lon, input.lat).x - prev.x,
+          project(input.lon, input.lat).y - prev.y,
+        ) > Math.max(100, (dtMs / 1000) * 36 + (finite(input.accuracy) ? input.accuracy : 10) * 2)
       ) {
         this.rejectedSpikes++;
         if (this.rejectedSpikes < 3) return toLiveMatch(this.current, prev.lon, prev.lat);
@@ -305,31 +313,29 @@ export class LiveSegmentTracker {
       const before = prev ? hit(prev, currentSeg.id) : h;
       const remaining = h.lengthM - h.along;
       const distTop = distance(cur, h.end);
-      const prevRemaining = before.lengthM - before.along;
 
       let exit = false;
-      if (remaining <= 8 && distTop <= 60) exit = true;
-      if (!exit && (remaining <= 55 || prevRemaining <= 55 || distTop <= 55)) {
-        if (h.dist > 22) exit = true;
-        else if (prev && this.leftLiftAtTop(currentSeg.id)) exit = true;
-      }
-      // Sparse update: was approaching the top, now skiing away on another line.
-      if (!exit && prev && prevRemaining <= Math.max(80, dtS * (effectiveSpeedMps(currentSeg) + 2) + 30)) {
-        const reachableTop = Math.max(120, dtS * (effectiveSpeedMps(currentSeg) + 3) + 30);
-        if (h.dist > 25 && distTop <= reachableTop) exit = true;
+      if (remaining <= 8 && distTop <= 40) exit = true;
+      else if (distTop <= 45 && (h.dist > 25 || (prev && this.leftLiftAtTop(currentSeg.id)))) {
+        exit = true;
+      } else if (prev && dtS >= 4) {
+        // A sparse update may skip the top station entirely.
+        const reach = dtS * (effectiveSpeedMps(currentSeg) + 2) + 30;
+        const prevRemaining = before.lengthM - before.along;
+        if (prevRemaining <= reach && distTop <= reach + 60 && h.dist > 30) exit = true;
       }
 
-      if (h.dist > Math.max(60, Math.min(90, cur.acc * 1.5))) this.awayFromLift++;
-      else this.awayFromLift = 0;
+      if (h.dist > 40) this.awaySince ??= cur.t;
+      else this.awaySince = null;
+      const offLine = this.awaySince != null && cur.t - this.awaySince > 10_000;
 
-      if (!exit && !this.exitingBackwards(currentSeg.id) && this.awayFromLift < 2) {
+      if (!exit && !offLine) {
         return toLiveMatch(this.current, cur.lon, cur.lat);
       }
 
-      this.awayFromLift = 0;
+      this.awaySince = null;
       this.boarding.clear();
-      const exitLift = exit ? h : null;
-      this.current = this.initialGround(cur, exitLift);
+      this.current = this.initialGround(cur, exit ? h : null);
       this.updateBoarding(cur);
       this.pendingGround = null;
       return toLiveMatch(this.current, cur.lon, cur.lat);
@@ -339,7 +345,7 @@ export class LiveSegmentTracker {
 
     let boarded: { id: string; score: number } | null = null;
     for (const [id, b] of this.boarding) {
-      if (!liftMotion(this.samples, id, "board", b.since)) continue;
+      if (!liftMotion(this.samples, id, b.since)) continue;
       const h = hit(cur, id);
       const nominal = effectiveSpeedMps(h.seg);
       const speedPenalty =
@@ -350,29 +356,11 @@ export class LiveSegmentTracker {
 
     // Resume an existing ride only when tracking started (or resumed) mid-lift.
     if (!boarded && this.unknown) {
-      const reported = options?.reportedSegId ? segmentById(options.reportedSegId) : null;
-      if (reported?.kind === "lift") {
-        const h = hit(cur, reported.id);
-        if (
-          h.dist <= 45 &&
-          h.lengthM - h.along > 8 &&
-          cur.speed != null &&
-          cur.speed >= 0.8 &&
-          cur.speed <= Math.max(8.5, effectiveSpeedMps(reported) + 2)
-        ) {
-          const first = this.samples.length === 1;
-          if (first || liftMotion(this.samples, reported.id, "board", this.samples[0].t)) {
-            boarded = { id: reported.id, score: h.dist };
-          }
-        }
-      }
-      if (!boarded) {
-        for (const h of nearby) {
-          if (h.seg.kind !== "lift" || h.dist > 30) continue;
-          if (h.lengthM - h.along <= 8) continue;
-          if (liftMotion(this.samples, h.seg.id, "recover", this.samples[0].t)) {
-            if (!boarded || h.dist < boarded.score) boarded = { id: h.seg.id, score: h.dist };
-          }
+      for (const h of nearby) {
+        if (h.seg.kind !== "lift" || h.dist > 30) continue;
+        if (h.lengthM - h.along <= 8) continue;
+        if (liftMotion(this.samples, h.seg.id, this.samples[0].t)) {
+          if (!boarded || h.dist < boarded.score) boarded = { id: h.seg.id, score: h.dist };
         }
       }
       if (!boarded && this.definitivelyOnGround(cur)) this.unknown = false;
@@ -382,7 +370,7 @@ export class LiveSegmentTracker {
       this.current = boarded.id;
       this.boarding.clear();
       this.unknown = false;
-      this.awayFromLift = 0;
+      this.awaySince = null;
       this.pendingGround = null;
       return toLiveMatch(this.current, cur.lon, cur.lat);
     }
@@ -403,7 +391,8 @@ export class LiveSegmentTracker {
     for (const h of cur.hits.values()) {
       if (h.seg.kind !== "lift") continue;
       const radius = Math.min(85, 60 + Math.max(0, cur.acc - 10));
-      const nearBottom = distance(cur, h.bottom) <= radius && h.along <= Math.min(75, h.lengthM * 0.4);
+      const nearBottom =
+        distance(cur, h.bottom) <= radius && h.along <= Math.min(75, h.lengthM * 0.4);
       if (nearBottom && !this.boarding.has(h.seg.id)) {
         this.boarding.set(h.seg.id, {
           since: cur.t,
@@ -466,13 +455,6 @@ export class LiveSegmentTracker {
     }
     if (cur.speed != null && cur.speed > Math.max(9, effectiveSpeedMps(c.seg) + 3)) return true;
     return false;
-  }
-
-  private exitingBackwards(id: string): boolean {
-    const cur = this.samples[this.samples.length - 1];
-    const a = this.samples.find((s) => cur.t - s.t <= 20_000);
-    if (!a || a === cur) return false;
-    return hit(a, id).along - hit(cur, id).along > 45;
   }
 
   private movement(cur: Sample): { x: number; y: number; speed: number | null } {

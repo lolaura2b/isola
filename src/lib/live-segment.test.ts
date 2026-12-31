@@ -117,7 +117,7 @@ describe("live current segment", () => {
     assert.equal(sim.feed(crossing(), 0)?.name, "Sierra");
   });
 
-  it("detects boarding at the bottom within a few seconds on every lift", () => {
+  it("detects boarding at the bottom within 20 seconds on every lift", () => {
     for (const l of resort.segments.filter((s) => s.kind === "lift")) {
       const sim = new Sim();
       const speed = effectiveSpeedMps(l);
@@ -132,7 +132,7 @@ describe("live current segment", () => {
           break;
         }
       }
-      const limit = l.aerialway === "magic_carpet" ? 15 : 8;
+      const limit = 20;
       assert.ok(detected > 0 && detected <= limit, [l.name, "detected after", detected].join(" "));
     }
   });
@@ -156,7 +156,9 @@ describe("live current segment", () => {
   });
 
   it("gets off every lift and reaches the piste at the top", () => {
-    for (const l of resort.segments.filter((s) => s.kind === "lift" && s.aerialway !== "magic_carpet")) {
+    for (const l of resort.segments.filter(
+      (s) => s.kind === "lift" && s.aerialway !== "magic_carpet",
+    )) {
       const sim = new Sim();
       const length = lengthOf(l);
       const speed = effectiveSpeedMps(l);
@@ -253,13 +255,59 @@ describe("live current segment", () => {
     const sim = new Sim();
     assert.equal(sim.feed(at(sierra, 200), 0)?.name, "Sierra");
     assert.equal(sim.feed(at(sierra, 200, 20), 0.5)?.name, "Sierra");
-    const candidates = [100, -100, 120, -120, 150, -150, 180, -180].map((o) =>
-      at(sierra, 200, o),
-    );
+    const candidates = [100, -100, 120, -120, 150, -150, 180, -180].map((o) => at(sierra, 200, o));
     const far = candidates.find((p) => projectLiveSegment(sierra.id, p.x, p.y)!.dist > 95);
     assert.ok(far);
     const m = sim.feed(far, 0, 30);
     assert.notEqual(m?.name, "Sierra");
+  });
+  it("stays on Espace Tony's Snowland parallel to the Marmottes lift", () => {
+    const tony = find("piste", "Espace Tony's Snowland");
+    for (const speed of [3, 6]) {
+      const sim = new Sim();
+      const end = lengthOf(tony);
+      for (let d = 540; d <= Math.min(end, 1200); d += speed) {
+        assert.notEqual(sim.feed(at(tony, d), speed)?.kind, "lift", "along " + d);
+      }
+    }
+  });
+
+  it("leaves a lift midway only after being off its line for more than 10 seconds", () => {
+    const sim = new Sim();
+    for (let d = 0; d <= 300; d += 5) sim.feed(at(lift, d), 5);
+    assert.equal(sim.tracker.segId, lift.id);
+    assert.equal(sim.feed(at(lift, 305, 45), 5)?.segId, lift.id);
+    assert.equal(sim.feed(at(lift, 310, 55), 5, 3)?.segId, lift.id);
+    assert.equal(sim.feed(at(lift, 315), 5)?.segId, lift.id);
+
+    assert.equal(sim.feed(at(lift, 320, 45), 5)?.segId, lift.id);
+    assert.equal(sim.feed(at(lift, 345, 45), 5, 5)?.segId, lift.id);
+    assert.equal(sim.feed(at(lift, 370, 45), 5, 5)?.segId, lift.id);
+    assert.notEqual(sim.feed(at(lift, 375, 45), 5)?.segId, lift.id);
+  });
+
+  it("detects and continuously follows every lift with GPS noise", () => {
+    const rnd = random(7);
+    const gauss = () =>
+      Math.sqrt(-2 * Math.log(Math.max(1e-9, rnd()))) * Math.cos(2 * Math.PI * rnd());
+    const noisy = (p: { x: number; y: number; ele: number }) => ({
+      x: p.x + gauss() * 6,
+      y: p.y + gauss() * 6,
+      ele: p.ele,
+    });
+    for (const l of resort.segments.filter((s) => s.kind === "lift")) {
+      const sim = new Sim();
+      const speed = effectiveSpeedMps(l);
+      const length = lengthOf(l);
+      sim.feed(at(l, 0), 0);
+      let detected = -1;
+      for (let sec = 1; sec * speed < length - 60; sec++) {
+        const m = sim.feed(noisy(at(l, sec * speed)), speed, 1, 15);
+        if (detected < 0 && m?.kind === "lift") detected = sec;
+        if (detected >= 0) assert.equal(m?.kind, "lift", [l.name, sec].join(" "));
+      }
+      assert.ok(detected > 0 && detected <= 22, [l.name, "detected after", detected].join(" "));
+    }
   });
 });
 
@@ -305,19 +353,24 @@ describe("received friend live segment", () => {
   });
 
   it("displays segments sent by older clients, including legacy segment ids", () => {
-    const p = at(lift, 400);
     const t = 1_800_000_000_000;
-    const byName = member(p, t, 5, lift);
-    assert.equal(
-      locateMemberOnDomain(new FriendSegmentTracker().update([byName], "ABCD", t)[0])?.label,
-      "Sur le télésiège Combe Grosse",
-    );
+    const byName = member(at(lift, 400), t, 5, lift);
+    assert.equal(locateMemberOnDomain(byName)?.label, "Sur le télésiège Combe Grosse");
+    const byId = { ...member(at(lift, 400), t, 5), segId: lift.id };
+    assert.equal(locateMemberOnDomain(byId)?.name, "Combe Grosse");
 
-    const byId = { ...member(p, t, 5), segId: lift.id };
-    assert.equal(
-      locateMemberOnDomain(new FriendSegmentTracker().update([byId], "ABCD", t)[0])?.name,
-      "Combe Grosse",
-    );
+    for (const legacyId of [false, true]) {
+      const receiver = new FriendSegmentTracker();
+      let loc = null;
+      for (let sec = 0; sec <= 20; sec += 2) {
+        const now = t + sec * 1000;
+        const base = member(at(lift, 400 + sec * 5), now, 5, legacyId ? null : lift);
+        const input = legacyId ? { ...base, segId: lift.id } : base;
+        loc = locateMemberOnDomain(receiver.update([input], "ABCD", now)[0]);
+      }
+      assert.equal(loc?.kind, "lift");
+      assert.equal(loc?.name, "Combe Grosse");
+    }
 
     const oldPiste = member(at(sierra, 200), t, 0, sierra);
     assert.equal(locateMemberOnDomain(oldPiste)?.name, "Sierra");

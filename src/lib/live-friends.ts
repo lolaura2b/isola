@@ -15,8 +15,7 @@ export function reportedMemberSegment(
   const p = project(m.lon, m.lat);
   let best: { id: string; dist: number } | null = null;
   for (const seg of resort.segments) {
-    const legacyKind =
-      m.segKind === "piste" && seg.kind === "link" ? "piste" : seg.kind;
+    const legacyKind = m.segKind === "piste" && seg.kind === "link" ? "piste" : seg.kind;
     if (m.segKind && m.segKind !== seg.kind && m.segKind !== legacyKind) continue;
     if (seg.name !== m.segName) continue;
     const h = projectLiveSegment(seg.id, p.x, p.y);
@@ -55,12 +54,7 @@ export class FriendSegmentTracker {
     }
 
     return members.map((m) => {
-      if (
-        m.lon == null ||
-        m.lat == null ||
-        !Number.isFinite(m.lon) ||
-        !Number.isFinite(m.lat)
-      ) {
+      if (m.lon == null || m.lat == null || !Number.isFinite(m.lon) || !Number.isFinite(m.lat)) {
         this.entries.delete(m.id);
         return { ...m, liveSegment: { segId: null } };
       }
@@ -92,9 +86,10 @@ export class FriendSegmentTracker {
 
       if (!sameRecord && !resent) {
         // Server timestamps should increase; keep a monotonic local view if they do not.
-        const nextT = !first && t <= entry.processedAt && t > entry.processedAt - 5000
-          ? entry.processedAt + 1
-          : t;
+        const nextT =
+          !first && t <= entry.processedAt && t > entry.processedAt - 5000
+            ? entry.processedAt + 1
+            : t;
         entry.tracker.update(
           {
             lon: m.lon,
@@ -116,10 +111,17 @@ export class FriendSegmentTracker {
   }
 }
 
-export function locateMemberOnDomain(m: SessionMember & { segId?: string | null }): SkierLocation | null {
+export function locateMemberOnDomain(
+  m: SessionMember & { segId?: string | null },
+): SkierLocation | null {
   if (m.lon == null || m.lat == null) return null;
   if (m.liveSegment) {
-    return locateSkierOnDomain({ lat: m.lat, lon: m.lon, speed: m.speed, liveSegment: m.liveSegment });
+    return locateSkierOnDomain({
+      lat: m.lat,
+      lon: m.lon,
+      speed: m.speed,
+      liveSegment: m.liveSegment,
+    });
   }
   return locateSkierOnDomain({
     lat: m.lat,

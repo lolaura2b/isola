@@ -64,49 +64,49 @@ type PreparedSeg = {
 };
 
 function prepareSegment(seg: Segment, idx: number): PreparedSeg {
-    const coords = isTravelReversed(seg) ? seg.coords.slice().reverse() : seg.coords;
-    const pts: SegPt[] = [];
-    let along = 0;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < coords.length; i++) {
-      const [lon, lat, ele] = coords[i];
-      const p = project(lon, lat);
-      let tx = 0;
-      let ty = 0;
-      if (i > 0) {
-        const prev = pts[i - 1];
-        const dx = p.x - prev.x;
-        const dy = p.y - prev.y;
-        const len = Math.hypot(dx, dy);
-        along += len;
-        if (len > 1e-6) {
-          tx = dx / len;
-          ty = dy / len;
-        }
-        if (i === 1) {
-          prev.tx = tx;
-          prev.ty = ty;
-        }
+  const coords = isTravelReversed(seg) ? seg.coords.slice().reverse() : seg.coords;
+  const pts: SegPt[] = [];
+  let along = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const [lon, lat, ele] = coords[i];
+    const p = project(lon, lat);
+    let tx = 0;
+    let ty = 0;
+    if (i > 0) {
+      const prev = pts[i - 1];
+      const dx = p.x - prev.x;
+      const dy = p.y - prev.y;
+      const len = Math.hypot(dx, dy);
+      along += len;
+      if (len > 1e-6) {
+        tx = dx / len;
+        ty = dy / len;
       }
-      pts.push({ x: p.x, y: p.y, ele: Number.isFinite(ele) ? ele : 0, along, tx, ty });
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
+      if (i === 1) {
+        prev.tx = tx;
+        prev.ty = ty;
+      }
     }
-    const prep: PreparedSeg = {
-      idx,
-      seg,
-      pts,
-      lengthM: along,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    };
+    pts.push({ x: p.x, y: p.y, ele: Number.isFinite(ele) ? ele : 0, along, tx, ty });
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const prep: PreparedSeg = {
+    idx,
+    seg,
+    pts,
+    lengthM: along,
+    minX,
+    maxX,
+    minY,
+    maxY,
+  };
   return prep;
 }
 
@@ -897,10 +897,7 @@ export function projectLiveSegments(x: number, y: number, radius = 120): LivePro
   return out;
 }
 
-function liveProjectionFrom(
-  p: PreparedSeg,
-  h: ReturnType<typeof projectOnSeg>,
-): LiveProjection {
+function liveProjectionFrom(p: PreparedSeg, h: ReturnType<typeof projectOnSeg>): LiveProjection {
   return {
     seg: p.seg,
     dist: h.dist,
@@ -943,9 +940,4 @@ export function liveSegmentsConnected(
     acc,
   );
   return cost < 25;
-}
-
-/** Piste or link that plausibly starts near the top of a lift. */
-export function pisteNearLiftTop(lift: LiveProjection, piste: LiveProjection): boolean {
-  return Math.hypot(piste.x - lift.end.x, piste.y - lift.end.y) <= 150;
 }

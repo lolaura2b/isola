@@ -285,10 +285,7 @@ export function FriendActionSheet({
   const firstName = effectiveName.split(/\s+/)[0] || effectiveName;
   const glyph = skierBadgeGlyph(effectiveName, friend.avatar);
 
-  const location = useMemo(
-    () => (hasPos ? locateMemberOnDomain(friend) : null),
-    [hasPos, friend],
-  );
+  const location = useMemo(() => (hasPos ? locateMemberOnDomain(friend) : null), [hasPos, friend]);
   const distanceM = gpsActive ? distanceBetween(userPos, friend) : null;
   const inspectTarget = location?.target ?? null;
 

@@ -476,9 +476,7 @@ export function FriendsSheet({
                       const mGlyph = skierBadgeGlyph(mDisplayName, m.avatar);
                       const rel = formatRelativeTime(m.lastFixAt, nowMs);
                       const hasPos = m.lon != null && m.lat != null;
-                      const liveLocation = hasPos
-                        ? locateMemberOnDomain(m)
-                        : null;
+                      const liveLocation = hasPos ? locateMemberOnDomain(m) : null;
                       return (
                         <div
                           key={m.id}

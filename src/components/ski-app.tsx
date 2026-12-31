@@ -796,10 +796,14 @@ export function SkiApp() {
           unreadDmCount: session.unreadByFriend[m.id] ?? 0,
           speed: m.speed,
           segName: m.liveSegment
-            ? (m.liveSegment.segId ? (segmentById(m.liveSegment.segId)?.name ?? null) : null)
+            ? m.liveSegment.segId
+              ? (segmentById(m.liveSegment.segId)?.name ?? null)
+              : null
             : m.segName,
           segKind: m.liveSegment
-            ? (m.liveSegment.segId ? (segmentById(m.liveSegment.segId)?.kind ?? null) : null)
+            ? m.liveSegment.segId
+              ? (segmentById(m.liveSegment.segId)?.kind ?? null)
+              : null
             : m.segKind,
         };
       });
