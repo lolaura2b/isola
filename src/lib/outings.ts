@@ -59,6 +59,8 @@ export type OutingDay = {
   candidate: OutingVisit | null;
   /** A different feature seen briefly while a candidate is building up. */
   challenger?: OutingVisit | null;
+  /** Lift candidate: lowest/highest elevation seen on real fixes (m). */
+  liftEle?: { lo: number; hi: number } | null;
   trace: TracePoint[];
   anchor: Anchor | null;
   eleRef: { ele: number; src: string } | null;
@@ -85,6 +87,8 @@ export type OutingFix = {
   match: Match | null;
   /** Rebuilt point inside a GPS gap: never sets the top speed. */
   synthetic?: boolean;
+  /** Speed reported by the phone itself (m/s), before any estimate. Never stored. */
+  reportedSpeedMps?: number | null;
   /** Cleaned fix (smoothed, stop-aware). Never stored. */
   clean?: CleanFix;
 };
@@ -104,6 +108,8 @@ export type CleanFix = {
   topV: number | null;
   /** Speed reported by the phone (m/s). */
   gpsV: number;
+  /** Speed reported by the phone itself, before any estimate (m/s). */
+  phoneV?: number | null;
 };
 
 export type AutoStartProbe = { day: string; movedM: number; last: Anchor | null };
@@ -299,8 +305,39 @@ const MERGE_GAP_MS = 90_000;
 /** Same piste seen again within this delay, with no other piste or lift between: same visit. */
 const SAME_PISTE_MERGE_MS = 6 * 60_000;
 
-function trackVisit(d: OutingDay, m: Match | null, now: number, moved: number): OutingDay {
+type VisitEvidence = {
+  /** Point rebuilt across a GPS gap. */
+  synthetic?: boolean;
+  /** Elevation of the fix on its segment (m). */
+  ele?: number | null;
+};
+
+/** Upward progress (m) real fixes must show along a lift before it is counted. */
+const LIFT_RISE_M = 40;
+
+function trackVisit(
+  d: OutingDay,
+  m: Match | null,
+  now: number,
+  moved: number,
+  ev: VisitEvidence = {},
+): OutingDay {
   if (!isNamedFeature(m)) return d;
+  // Points rebuilt across a GPS gap can never create or confirm a lift.
+  if (m.kind === "lift" && ev.synthetic) {
+    const last = d.visits[d.visits.length - 1];
+    if (
+      last &&
+      last.kind === "lift" &&
+      sameFeature(last, m) &&
+      now - last.endedAt <= MERGE_GAP_MS
+    ) {
+      const visits = d.visits.slice();
+      visits[visits.length - 1] = { ...last, endedAt: now };
+      return { ...d, visits };
+    }
+    return d;
+  }
   const last = d.visits[d.visits.length - 1];
   const mergeMs = last && last.kind === "piste" ? SAME_PISTE_MERGE_MS : MERGE_GAP_MS;
   if (last && sameFeature(last, m) && now - last.endedAt <= mergeMs) {
@@ -338,9 +375,25 @@ function trackVisit(d: OutingDay, m: Match | null, now: number, moved: number): 
       ch = null;
     }
   }
-  if (isConfirmedVisit(c))
-    return { ...d, visits: [...d.visits, c], candidate: null, challenger: null };
-  return { ...d, candidate: c, challenger: ch };
+  let liftEle = d.liftEle ?? null;
+  const sameCandidate = Boolean(
+    d.candidate && d.candidate.startedAt === c.startedAt && d.candidate.segId === c.segId,
+  );
+  if (c.kind === "lift") {
+    const ele = ev.ele;
+    if (ele != null && Number.isFinite(ele)) {
+      liftEle =
+        liftEle && sameCandidate
+          ? { lo: Math.min(liftEle.lo, ele), hi: Math.max(liftEle.hi, ele) }
+          : { lo: ele, hi: ele };
+    } else if (!sameCandidate) liftEle = null;
+  }
+  // A lift is only counted once real fixes have risen along it.
+  const roseEnough =
+    c.kind !== "lift" || (liftEle != null && liftEle.hi - liftEle.lo >= LIFT_RISE_M);
+  if (isConfirmedVisit(c) && roseEnough)
+    return { ...d, visits: [...d.visits, c], candidate: null, challenger: null, liftEle: null };
+  return { ...d, candidate: c, challenger: ch, liftEle: c.kind === "lift" ? liftEle : null };
 }
 
 // ---------- trace ----------
@@ -522,7 +575,7 @@ function bridgeGap(d: OutingDay, prev: Anchor, fix: OutingFix): OutingDay | null
         eleRef: { ele, src: "map" + (startMatch.kind === "lift" ? "-lift" : "-ski") },
       };
   }
-  if (startMatch) cur = trackVisit(cur, startMatch, prev.ts, 0);
+  if (startMatch) cur = trackVisit(cur, startMatch, prev.ts, 0, { synthetic: true });
   for (let i = 1; i < n; i++) {
     const pt = pointAt(g.path, cum, g.from + (len * i) / n);
     const ll = unproject(pt.x, pt.y);
@@ -564,12 +617,29 @@ function supportedTop(topV: number, gpsSpeed: number): number {
   return Math.min(topV, Math.max(gpsSpeed, topV - 1.5));
 }
 
+/** Above this speed (m/s, ~40 km/h), the phone's own reading must back the estimate. */
+const HIGH_TOP_MPS = 11;
+
+/**
+ * A very high top speed is kept only if the phone's own speed reading around
+ * that moment supports it: a GPS position jump can look fast while the phone
+ * itself reports standing still.
+ */
+function unsupportedHighTop(topV: number, phoneV: number | null | undefined): boolean {
+  if (phoneV === undefined || topV <= HIGH_TOP_MPS) return false;
+  const phone = phoneV != null && Number.isFinite(phoneV) ? Math.max(0, phoneV) : 0;
+  return phone < topV * 0.6;
+}
+
 function recordClean(d: OutingDay, fix: OutingFix, c: CleanFix): OutingDay {
   const here: Anchor = { lon: fix.lon, lat: fix.lat, ts: fix.now, segId: fix.match?.segId ?? null };
   const prev = d.anchor;
   if (prev && fix.now > prev.ts) {
     const gap = fix.now - prev.ts;
-    if (gap > MAX_GAP_MS || (gap >= 15_000 && haversine(prev.lon, prev.lat, fix.lon, fix.lat) > 120)) {
+    if (
+      gap > MAX_GAP_MS ||
+      (gap >= 15_000 && haversine(prev.lon, prev.lat, fix.lon, fix.lat) > 120)
+    ) {
       const bridged = bridgeGap(d, prev, fix);
       if (bridged) {
         const top =
@@ -618,7 +688,7 @@ function recordClean(d: OutingDay, fix: OutingFix, c: CleanFix): OutingDay {
     movingMs: d.movingMs + (!isLift && moving ? dtMs : 0),
     liftMs: d.liftMs + (isLift && !c.stopped ? dtMs : 0),
     maxMps:
-      isPiste && moving && c.topV != null
+      isPiste && moving && c.topV != null && !unsupportedHighTop(c.topV, c.phoneV)
         ? Math.max(d.maxMps, Math.min(supportedTop(c.topV, c.gpsV), 36.1))
         : d.maxMps,
     trace: moved > 0 ? pushTrace(d.trace, fix.lon, fix.lat, false) : d.trace,
@@ -641,12 +711,19 @@ function recordClean(d: OutingDay, fix: OutingFix, c: CleanFix): OutingDay {
       }
     }
   }
-  next = trackVisit(next, fix.match, fix.now, moved);
+  next = trackVisit(next, fix.match, fix.now, moved, {
+    synthetic: Boolean(fix.synthetic),
+    ele: domainEle ?? gpsEle,
+  });
   return next;
 }
 
 /** Along-track progress (m) of a projected point on a segment, and its distance to it. */
-function progressOnSegment(segId: string, x: number, y: number): { along: number; dist: number } | null {
+function progressOnSegment(
+  segId: string,
+  x: number,
+  y: number,
+): { along: number; dist: number } | null {
   const seg = segmentById(segId);
   if (!seg || seg.coords.length < 2) return null;
   const pts = segPoints(seg);
@@ -658,7 +735,8 @@ function progressOnSegment(segId: string, x: number, y: number): { along: number
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
-    const t = len > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (len * len))) : 0;
+    const t =
+      len > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (len * len))) : 0;
     const dist = Math.hypot(a.x + dx * t - x, a.y + dy * t - y);
     if (dist < best.dist) best = { dist, along: along + len * t };
     along += len;
@@ -775,7 +853,10 @@ export function recordOnDay(d: OutingDay, fix: OutingFix): OutingDay {
     }
   }
 
-  next = trackVisit(next, fix.match, fix.now, moved);
+  next = trackVisit(next, fix.match, fix.now, moved, {
+    synthetic: Boolean(fix.synthetic),
+    ele: domainEle ?? gpsEle,
+  });
   return next;
 }
 

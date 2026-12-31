@@ -417,6 +417,7 @@ export function SkiApp() {
         accuracy: pos.coords.accuracy,
         ele,
         match: recordedMatch,
+        reportedSpeedMps: pos.coords.speed,
       });
     };
 

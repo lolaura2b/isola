@@ -103,6 +103,7 @@ function toOutingFix(f: LoggedFix, prev: OutingFix | null): OutingFix {
     accuracy: acc,
     ele: f.altitude,
     match,
+    reportedSpeedMps: f.speed,
   };
 }
 

@@ -38,8 +38,10 @@ export const REPLAY_SPEED_DEFAULT_INDEX = 4;
 /** Displayed ×1 plays at half the original animation pace (old ×0.5). */
 export const REPLAY_SPEED_BASE = 0.5;
 export const REPLAY_SPEED_MIN = REPLAY_SPEED_STEPS[0] * REPLAY_SPEED_BASE;
-export const REPLAY_SPEED_MAX = REPLAY_SPEED_STEPS[REPLAY_SPEED_STEPS.length - 1] * REPLAY_SPEED_BASE;
-export const REPLAY_SPEED_DEFAULT = REPLAY_SPEED_STEPS[REPLAY_SPEED_DEFAULT_INDEX] * REPLAY_SPEED_BASE;
+export const REPLAY_SPEED_MAX =
+  REPLAY_SPEED_STEPS[REPLAY_SPEED_STEPS.length - 1] * REPLAY_SPEED_BASE;
+export const REPLAY_SPEED_DEFAULT =
+  REPLAY_SPEED_STEPS[REPLAY_SPEED_DEFAULT_INDEX] * REPLAY_SPEED_BASE;
 
 export type ReplayPoint = { x: number; y: number };
 
@@ -766,6 +768,109 @@ function connectionPath(
   return best;
 }
 
+function pxDist(a: readonly number[], b: readonly number[]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+function officialOfTracePoint(p: TracePoint): OfficialTracePoint {
+  const ll = unproject(p[0], p[1]);
+  const q = gpsToOfficialPixel(ll.lon, ll.lat);
+  return [q.x, q.y];
+}
+
+/**
+ * A visit matched to a short piece of a piste, but covering more than that
+ * piece is long, carried on along the connected piece of the same piste.
+ * Returns the drawn line of that continuation, in travel direction.
+ */
+function sameNameContinuation(
+  visit: OutingVisit,
+  drawn: readonly OfficialTracePoint[],
+  nextStart: OfficialTracePoint | null,
+  traceLookup: TraceLookup,
+): OfficialTracePoint[] | null {
+  if (visit.kind !== "piste" || drawn.length < 2) return null;
+  const ownLen = segmentLengthM(visit.segId);
+  if (!(ownLen > 0) || !(visit.distanceM > ownLen * 1.15)) return null;
+  const end = drawn[drawn.length - 1];
+  let best: OfficialTracePoint[] | null = null;
+  let bestGap = Infinity;
+  for (const id of relatedSegmentIds(visit.segId)) {
+    if (id === visit.segId) continue;
+    const line = traceLookup(id);
+    if (!line || line.length < 2) continue;
+    const hit = nearestOnOfficial(line, { x: end[0], y: end[1] });
+    if (hit.distance > 30 || hit.fraction > 0.97) continue;
+    const tail = sliceOfficialPortion(line, hit.fraction, 1);
+    // Only continue forward, away from the piece already drawn.
+    const start = drawn[0];
+    if (pxDist(tail[tail.length - 1], start) < pxDist(end, start)) continue;
+    let cut = tail.length;
+    if (nextStart) {
+      // Stop where the next visit begins, if it begins along this continuation.
+      let bi = -1;
+      let bd = 60;
+      for (let i = 1; i < tail.length; i++) {
+        const dd = pxDist(tail[i], nextStart);
+        if (dd < bd) {
+          bd = dd;
+          bi = i;
+        }
+      }
+      if (bi > 0) cut = bi + 1;
+    }
+    const gap = nextStart ? pxDist(tail[cut - 1], nextStart) : 0;
+    if (hit.distance < bestGap) {
+      bestGap = hit.distance;
+      best = tail.slice(1, cut);
+    }
+    void gap;
+  }
+  return best && best.length > 0 ? best : null;
+}
+
+/**
+ * Day-trace points (official pixels) recorded between two moments, used to
+ * draw a junction glide along the path actually followed.
+ */
+function traceBetween(
+  trace: readonly TracePoint[] | undefined,
+  from: OfficialTracePoint,
+  to: OfficialTracePoint,
+): OfficialTracePoint[] {
+  if (!trace || trace.length < 3) return [];
+  const pts = trace.map(officialOfTracePoint);
+  // Points of the day's trace lying along the link, in the order recorded.
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const len2 = dx * dx + dy * dy;
+  if (len2 <= 0) return [];
+  type Cand = { i: number; t: number; p: OfficialTracePoint };
+  const cands: Cand[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const t = ((p[0] - from[0]) * dx + (p[1] - from[1]) * dy) / len2;
+    if (t <= 0.08 || t >= 0.92) continue;
+    const off = Math.hypot(p[0] - (from[0] + dx * t), p[1] - (from[1] + dy * t));
+    if (off > 85) continue;
+    cands.push({ i, t, p });
+  }
+  if (cands.length === 0) return [];
+  // Keep the first run of consecutive trace points that advances along the link.
+  let best: Cand[] = [];
+  let run: Cand[] = [];
+  for (const c of cands) {
+    const prev = run[run.length - 1];
+    if (prev && (c.i !== prev.i + 1 || c.t < prev.t - 0.05)) {
+      if (run.length > best.length) best = run;
+      run = [];
+    }
+    run.push(c);
+  }
+  if (run.length > best.length) best = run;
+  return best.map((c) => c.p);
+}
+
 /** True when at least one visit in the day has an official map trace to animate. */
 export function hasReplayableVisits(
   day: Pick<OutingDay, "visits">,
@@ -1109,6 +1214,19 @@ export function buildDayReplay(
     }
   }
 
+  // A visit covering more than its own piece of piste continues on the
+  // connected piece of the same piste.
+  for (let k = 0; k < valid.length; k++) {
+    const cur = valid[k];
+    const next = valid[k + 1];
+    const nextStart = next ? (next.trace[0] as OfficialTracePoint) : null;
+    const extra = sameNameContinuation(cur.visit, cur.trace, nextStart, traceLookup);
+    if (!extra) continue;
+    const trace = [...cur.trace, ...extra];
+    const cumLengths = traceCumLengths(trace);
+    valid[k] = { ...cur, trace, cumLengths, totalLength: cumLengths[cumLengths.length - 1] || 0 };
+  }
+
   // A visited piste with no drawn line on the official plan (e.g. Piste bleue)
   // is shown as the link between the drawn piste before and the one after,
   // so the avatar follows it instead of jumping across.
@@ -1194,9 +1312,13 @@ export function buildDayReplay(
       const boardingLift = cur.visit.kind === "lift" && prev.visit.kind !== "lift";
       if (pxDist >= GLIDE_MIN_PX || (boardingLift && pxDist > 1)) {
         const hop = pxDist > LONG_GLIDE_PX;
-        const path = hop
+        let path = hop
           ? null
           : connectionPath(prev.visit, cur.visit, prevEndPt, curStartPt, traceLookup);
+        if (!path && !hop && pxDist >= 40) {
+          const via = traceBetween(day.trace, prevEndPt, curStartPt);
+          if (via.length > 0) path = [prevEndPt, ...via, curStartPt];
+        }
         const dur = hop
           ? 0.3
           : boardingLift
