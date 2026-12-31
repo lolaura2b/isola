@@ -21,9 +21,9 @@ import {
   easeInOutCubic,
   formatPauseMinutes,
   fullTracePath,
-  REPLAY_SPEED_DEFAULT,
-  REPLAY_SPEED_MAX,
-  REPLAY_SPEED_MIN,
+  REPLAY_SPEED_BASE,
+  REPLAY_SPEED_DEFAULT_INDEX,
+  REPLAY_SPEED_STEPS,
   sampleDayReplay,
   sliceTraceToFraction,
   type DayReplayTimeline,
@@ -60,8 +60,7 @@ function visitColor(kind: "piste" | "lift", difficulty: Difficulty | null): stri
 }
 
 function formatSpeed(s: number): string {
-  if (Math.abs(s - Math.round(s)) < 0.01) return "×" + Math.round(s);
-  return "×" + s.toFixed(s * 2 === Math.round(s * 2) ? 1 : 2);
+  return "×" + String(s);
 }
 
 type HudState = {
@@ -192,7 +191,9 @@ export function DayReplayModal({
   );
 
   const [playing, setPlaying] = useState(true);
-  const [speed, setSpeed] = useState(REPLAY_SPEED_DEFAULT);
+  const [speedIndex, setSpeedIndex] = useState<number>(REPLAY_SPEED_DEFAULT_INDEX);
+  const speedLabel = REPLAY_SPEED_STEPS[speedIndex];
+  const speed = speedLabel * REPLAY_SPEED_BASE;
   const [endCardDismissed, setEndCardDismissed] = useState(false);
   const [hud, setHud] = useState<HudState>(() =>
     timeline
@@ -954,17 +955,17 @@ export function DayReplayModal({
                 <div className="flex items-center justify-between text-xs font-bold">
                   <span className="text-slate-300">Vitesse</span>
                   <span className="rounded-full bg-white/15 px-2 py-0.5 tabular-nums text-[#7dd3fc]">
-                    {formatSpeed(speed)}
+                    {formatSpeed(speedLabel)}
                   </span>
                 </div>
                 <input
                   type="range"
                   aria-label="Vitesse"
-                  min={REPLAY_SPEED_MIN}
-                  max={REPLAY_SPEED_MAX}
-                  step={0.25}
-                  value={speed}
-                  onChange={(e) => setSpeed(Number(e.target.value))}
+                  min={0}
+                  max={REPLAY_SPEED_STEPS.length - 1}
+                  step={1}
+                  value={speedIndex}
+                  onChange={(e) => setSpeedIndex(Number(e.target.value))}
                   className="replay-speed-slider mt-1 w-full"
                 />
               </div>
