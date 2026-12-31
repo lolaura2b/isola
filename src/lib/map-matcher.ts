@@ -63,6 +63,53 @@ type PreparedSeg = {
   maxY: number;
 };
 
+function prepareSegment(seg: Segment, idx: number): PreparedSeg {
+  const coords = isTravelReversed(seg) ? seg.coords.slice().reverse() : seg.coords;
+  const pts: SegPt[] = [];
+  let along = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const [lon, lat, ele] = coords[i];
+    const p = project(lon, lat);
+    let tx = 0;
+    let ty = 0;
+    if (i > 0) {
+      const prev = pts[i - 1];
+      const dx = p.x - prev.x;
+      const dy = p.y - prev.y;
+      const len = Math.hypot(dx, dy);
+      along += len;
+      if (len > 1e-6) {
+        tx = dx / len;
+        ty = dy / len;
+      }
+      if (i === 1) {
+        prev.tx = tx;
+        prev.ty = ty;
+      }
+    }
+    pts.push({ x: p.x, y: p.y, ele: Number.isFinite(ele) ? ele : 0, along, tx, ty });
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const prep: PreparedSeg = {
+    idx,
+    seg,
+    pts,
+    lengthM: along,
+    minX,
+    maxX,
+    minY,
+    maxY,
+  };
+  return prep;
+}
+
 let preparedCache: PreparedSeg[] | null = null;
 let preparedByIdCache: Map<string, PreparedSeg> | null = null;
 
@@ -72,49 +119,7 @@ function prepareAll(): PreparedSeg[] {
   const byId = new Map<string, PreparedSeg>();
   for (const seg of resort.segments) {
     if ((seg.kind !== "piste" && seg.kind !== "lift") || seg.coords.length < 2) continue;
-    const coords = isTravelReversed(seg) ? seg.coords.slice().reverse() : seg.coords;
-    const pts: SegPt[] = [];
-    let along = 0;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < coords.length; i++) {
-      const [lon, lat, ele] = coords[i];
-      const p = project(lon, lat);
-      let tx = 0;
-      let ty = 0;
-      if (i > 0) {
-        const prev = pts[i - 1];
-        const dx = p.x - prev.x;
-        const dy = p.y - prev.y;
-        const len = Math.hypot(dx, dy);
-        along += len;
-        if (len > 1e-6) {
-          tx = dx / len;
-          ty = dy / len;
-        }
-        if (i === 1) {
-          prev.tx = tx;
-          prev.ty = ty;
-        }
-      }
-      pts.push({ x: p.x, y: p.y, ele: Number.isFinite(ele) ? ele : 0, along, tx, ty });
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    const prep: PreparedSeg = {
-      idx: out.length,
-      seg,
-      pts,
-      lengthM: along,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    };
+    const prep = prepareSegment(seg, out.length);
     out.push(prep);
     byId.set(seg.id, prep);
   }
@@ -850,4 +855,89 @@ export function stepOnlineMatcher(
     state: { beam: nextBeam, last: pt },
     points: out,
   };
+}
+
+export type LiveProjection = {
+  seg: Segment;
+  dist: number;
+  along: number;
+  lengthM: number;
+  x: number;
+  y: number;
+  ele: number;
+  tx: number;
+  ty: number;
+  bottom: { x: number; y: number };
+  end: { x: number; y: number };
+};
+
+let livePrepared: PreparedSeg[] | null = null;
+const livePreparedById = new Map<string, PreparedSeg>();
+
+function prepareLive(): PreparedSeg[] {
+  if (livePrepared) return livePrepared;
+  const base = prepareAll();
+  // Links remain valid live labels, but stay out of the day replay matcher.
+  const links = resort.segments
+    .filter((s) => s.kind === "link" && s.coords.length >= 2)
+    .map((s, i) => prepareSegment(s, base.length + i));
+  livePrepared = [...base, ...links];
+  for (const p of livePrepared) livePreparedById.set(p.seg.id, p);
+  return livePrepared;
+}
+
+export function projectLiveSegments(x: number, y: number, radius = 120): LiveProjection[] {
+  const out: LiveProjection[] = [];
+  for (const p of prepareLive()) {
+    if (x < p.minX - radius || x > p.maxX + radius || y < p.minY - radius || y > p.maxY + radius)
+      continue;
+    const h = projectOnSeg(p, x, y);
+    if (h.dist <= radius) out.push(liveProjectionFrom(p, h));
+  }
+  return out;
+}
+
+function liveProjectionFrom(p: PreparedSeg, h: ReturnType<typeof projectOnSeg>): LiveProjection {
+  return {
+    seg: p.seg,
+    dist: h.dist,
+    along: h.along,
+    lengthM: p.lengthM,
+    x: h.px,
+    y: h.py,
+    ele: h.ele,
+    tx: h.tx,
+    ty: h.ty,
+    bottom: p.pts[0],
+    end: p.pts[p.pts.length - 1],
+  };
+}
+
+export function projectLiveSegment(segId: string, x: number, y: number): LiveProjection | null {
+  prepareLive();
+  const p = livePreparedById.get(segId);
+  return p ? liveProjectionFrom(p, projectOnSeg(p, x, y)) : null;
+}
+
+/** Whether moving from one matched piste to another follows the domain topology. */
+export function liveSegmentsConnected(
+  from: LiveProjection,
+  to: LiveProjection,
+  dtS: number,
+  acc: number,
+): boolean {
+  prepareLive();
+  const a = livePreparedById.get(from.seg.id);
+  const b = livePreparedById.get(to.seg.id);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const cost = transCost(
+    prepareLive(),
+    { segIdx: a.idx, along: from.along, px: from.x, py: from.y, t: 0, cost: 0 },
+    { segIdx: b.idx, along: to.along, dist: to.dist, px: to.x, py: to.y, ele: to.ele, emit: 0 },
+    Math.min(dtS, 45),
+    Math.hypot(to.x - from.x, to.y - from.y),
+    acc,
+  );
+  return cost < 25;
 }

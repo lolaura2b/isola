@@ -11,6 +11,7 @@ import {
 } from "@/lib/sessions-types";
 
 import { getIsolaNative } from "@/lib/native-bridge";
+import { FriendSegmentTracker } from "@/lib/live-friends";
 import { PingOverrides, isSos } from "@/lib/sos";
 import {
   FixUploadGate,
@@ -152,6 +153,7 @@ export function useSkiSession(options: {
     setCreds(null);
     saveStoredCreds(null);
     setMembers([]);
+    friendSegmentsRef.current.clear();
     setPings([]);
     pingOverridesRef.current.clear();
     setMessages([]);
@@ -168,6 +170,7 @@ export function useSkiSession(options: {
   const latestFixRef = options.latestFixRef;
   const gateRef = useRef<FixUploadGate | null>(null);
   const motionRef = useRef(new GroupMotion());
+  const friendSegmentsRef = useRef(new FriendSegmentTracker());
   const inFlightRef = useRef<Promise<void> | null>(null);
   const queuedRef = useRef<Promise<void> | null>(null);
   const lastStartRef = useRef(0);
@@ -217,7 +220,7 @@ export function useSkiSession(options: {
           startMs,
         );
 
-        setMembers(data.members);
+        setMembers(friendSegmentsRef.current.update(data.members, active.code, nowMs));
         setPings(freshPings);
         setMessages(data.messages);
         setSyncStatus("live");

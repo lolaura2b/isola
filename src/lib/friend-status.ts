@@ -2,6 +2,7 @@ import { haversine, project } from "./geo.ts";
 import {
   catalog,
   pois,
+  segmentById,
   resort,
   type CatalogItem,
   type Difficulty,
@@ -25,6 +26,8 @@ export type SkierFix = {
   ele?: number | null;
   /** Speed in m/s, as stored by the session backend. */
   speed?: number | null;
+  /** Locally tracked live segment. Omitted for a standalone, stateless lookup. */
+  liveSegment?: { segId: string | null };
 };
 
 export type SkierLocationKind = "poi" | "lift" | "piste" | "off-piste";
@@ -78,6 +81,21 @@ function distPointToSegment(
 }
 
 type SegHit = { seg: Segment; dist: number; ele: number };
+
+function segmentHit(p: XY, seg: Segment): SegHit | null {
+  let best: SegHit | null = null;
+  for (let i = 1; i < seg.coords.length; i++) {
+    const a0 = seg.coords[i - 1];
+    const b0 = seg.coords[i];
+    const hit = distPointToSegment(
+      p,
+      { ...project(a0[0], a0[1]), ele: a0[2] },
+      { ...project(b0[0], b0[1]), ele: b0[2] },
+    );
+    if (!best || hit.dist < best.dist) best = { seg, dist: hit.dist, ele: hit.ele };
+  }
+  return best;
+}
 
 function nearestSegment(p: XY, kind: "piste" | "lift"): SegHit | null {
   let best: SegHit | null = null;
@@ -184,8 +202,14 @@ export function locateSkierOnDomain(fix: SkierFix): SkierLocation | null {
     if (!bestPoi || d < bestPoi.dist) bestPoi = { poi, dist: d };
   }
 
-  const lift = nearestSegment(p, "lift");
-  const piste = nearestSegment(p, "piste");
+  let lift = nearestSegment(p, "lift");
+  let piste = nearestSegment(p, "piste");
+  if (fix.liveSegment) {
+    const selected = fix.liveSegment.segId ? segmentById(fix.liveSegment.segId) : null;
+    const selectedHit = selected ? segmentHit(p, selected) : null;
+    lift = selectedHit?.seg.kind === "lift" ? selectedHit : null;
+    piste = selectedHit && selectedHit.seg.kind !== "lift" ? selectedHit : null;
+  }
 
   const poiRadius = slow ? POI_RADIUS_M : POI_RADIUS_MOVING_M;
   if (bestPoi && bestPoi.dist <= poiRadius) {
@@ -209,8 +233,8 @@ export function locateSkierOnDomain(fix: SkierFix): SkierLocation | null {
     };
   }
 
-  const liftIn = lift && lift.dist <= LIFT_RADIUS_M ? lift : null;
-  const pisteIn = piste && piste.dist <= PISTE_RADIUS_M ? piste : null;
+  const liftIn = lift && (fix.liveSegment || lift.dist <= LIFT_RADIUS_M) ? lift : null;
+  const pisteIn = piste && (fix.liveSegment || piste.dist <= PISTE_RADIUS_M) ? piste : null;
 
   let chosen: { hit: SegHit; kind: "lift" | "piste" } | null = null;
   if (liftIn && pisteIn) {
@@ -285,6 +309,10 @@ export function locateSkierOnDomain(fix: SkierFix): SkierLocation | null {
   }
 
   // Nothing within range: off-piste, near the domain or far away.
+  if (fix.liveSegment) {
+    lift = nearestSegment(p, "lift");
+    piste = nearestSegment(p, "piste");
+  }
   const candidates: { dist: number; name: string | null; ele: number }[] = [];
   if (lift) candidates.push({ dist: lift.dist, name: lift.seg.name, ele: lift.ele });
   if (piste)

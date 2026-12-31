@@ -33,6 +33,7 @@ import { useVisibleClock } from "@/lib/use-visible-clock";
 export type SelfGpsStatus = "off" | "searching" | "live" | "retrying" | "denied" | "unavailable";
 
 export type SelfFix = {
+  segId?: string | null;
   lon: number;
   lat: number;
   accuracy?: number;
@@ -187,7 +188,16 @@ export function SelfActionSheet({
   const hasPos = Boolean(fix);
 
   const location = useMemo(
-    () => (fix ? locateSkierOnDomain({ lat: fix.lat, lon: fix.lon, ele: fix.ele, speed: fix.speed }) : null),
+    () =>
+      fix
+        ? locateSkierOnDomain({
+            lat: fix.lat,
+            lon: fix.lon,
+            ele: fix.ele,
+            speed: fix.speed,
+            liveSegment: { segId: fix.segId ?? null },
+          })
+        : null,
     [fix],
   );
   const inspectTarget = location?.target ?? null;

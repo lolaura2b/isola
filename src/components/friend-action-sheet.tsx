@@ -31,9 +31,9 @@ import {
   formatFreshness,
   formatFriendDistance,
   formatFriendSpeed,
-  locateSkierOnDomain,
   type SkierLocation,
 } from "@/lib/friend-status";
+import { locateMemberOnDomain } from "@/lib/live-friends";
 import type { CatalogItem, Difficulty, SkierLevel } from "@/lib/network";
 import {
   formatRelativeTime,
@@ -285,13 +285,7 @@ export function FriendActionSheet({
   const firstName = effectiveName.split(/\s+/)[0] || effectiveName;
   const glyph = skierBadgeGlyph(effectiveName, friend.avatar);
 
-  const location = useMemo(
-    () =>
-      hasPos
-        ? locateSkierOnDomain({ lat: friend.lat, lon: friend.lon, speed: friend.speed })
-        : null,
-    [hasPos, friend.lat, friend.lon, friend.speed],
-  );
+  const location = useMemo(() => (hasPos ? locateMemberOnDomain(friend) : null), [hasPos, friend]);
   const distanceM = gpsActive ? distanceBetween(userPos, friend) : null;
   const inspectTarget = location?.target ?? null;
 
