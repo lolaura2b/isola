@@ -12,10 +12,12 @@ const CONFIRM_TIMEOUT_MS = 12_000;
 /** Big SOS button of the group sheet, with a second confirmation tap. */
 export function SosControl({
   mine,
+  discrete = false,
   onSend,
   onCancel,
 }: {
   mine: SessionPing | null;
+  discrete?: boolean;
   onSend: () => Promise<boolean>;
   onCancel: (sos: SessionPing) => Promise<boolean>;
 }) {
@@ -115,7 +117,11 @@ export function SosControl({
         setConfirming(true);
       }}
       aria-label="SOS : alerter tout le groupe"
-      className="mx-auto flex h-10 items-center justify-center gap-1.5 rounded-full border border-red-200 bg-white px-5 text-sm font-bold text-red-600 active:scale-[0.98] active:bg-red-50"
+      className={
+          discrete
+            ? "flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-red-600 active:scale-[0.98] active:bg-red-50"
+            : "mx-auto flex h-10 items-center justify-center gap-1.5 rounded-full border border-red-200 bg-white px-5 text-sm font-bold text-red-600 active:scale-[0.98] active:bg-red-50"
+        }
     >
       <Siren className="size-4" />
       SOS
