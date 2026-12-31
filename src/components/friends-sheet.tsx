@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
-  LogOut,
   MapPin,
   MessageCircle,
   QrCode,
@@ -30,6 +29,7 @@ import {
 import { SKIER_BG, normalizeCode } from "@/lib/ski";
 import { activeSos, isSos, pingGlyph } from "@/lib/sos";
 import { SosControl } from "@/components/sos";
+import { LeaveSessionButton } from "@/components/leave-session-button";
 import { useSheetDrag } from "@/lib/use-sheet-drag";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 
@@ -644,14 +644,7 @@ export function FriendsSheet({
                 )}
 
                 {/* Leave Session */}
-                <button
-                  type="button"
-                  onClick={() => void onLeave()}
-                  className={`flex min-h-13 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-400 bg-white px-2 py-2 text-center text-sm leading-tight font-semibold text-slate-700 transition active:scale-[0.98] active:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500 max-[359px]:text-xs ${mySos ? "col-span-2" : ""}`}
-                >
-                  <LogOut className="size-4 shrink-0" aria-hidden="true" />
-                  Quitter la session
-                </button>
+                <LeaveSessionButton fullWidth={Boolean(mySos)} onLeave={onLeave} />
                 </div>
               </div>
             ) : (
