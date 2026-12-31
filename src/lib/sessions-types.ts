@@ -43,6 +43,8 @@ export type SessionMember = {
   accuracy: number | null;
   segName: string | null;
   segKind: string | null;
+  /** Resolved locally on the receiving device; never sent to the server. */
+  liveSegment?: { segId: string | null };
   gpsActive: boolean;
   lastFixAt: string | null;
   lastSeenAt: string;

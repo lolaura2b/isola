@@ -17,7 +17,8 @@ import { AvatarFace } from "@/components/avatar-face";
 import { RdvCard, RdvPicker } from "@/components/rdv-chat";
 import { decodeRdv, encodeRdv, hasRepliedToRdv, rdvReply, type RdvSpot } from "@/lib/rdv";
 import { SKIER_AVATARS, skierBadgeGlyph, type AvatarId } from "@/lib/avatars";
-import { formatAltitude, formatFriendSpeed, locateSkierOnDomain } from "@/lib/friend-status";
+import { formatAltitude, formatFriendSpeed } from "@/lib/friend-status";
+import { locateMemberOnDomain } from "@/lib/live-friends";
 import { generateQrSvgDataUrl } from "@/lib/qr";
 import {
   formatRelativeTime,
@@ -476,7 +477,7 @@ export function FriendsSheet({
                       const rel = formatRelativeTime(m.lastFixAt, nowMs);
                       const hasPos = m.lon != null && m.lat != null;
                       const liveLocation = hasPos
-                        ? locateSkierOnDomain({ lat: m.lat, lon: m.lon, speed: m.speed })
+                        ? locateMemberOnDomain(m)
                         : null;
                       return (
                         <div

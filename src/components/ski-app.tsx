@@ -39,6 +39,7 @@ import {
   type DomainFilter,
 } from "@/lib/domain-helpers";
 import { sanitizeGpsSpeed } from "@/lib/friend-status";
+import { LiveSegmentTracker } from "@/lib/live-segment";
 import { formatDuration, formatKm, formatKmh, haversine } from "@/lib/geo";
 import { liftSpecFor } from "@/lib/lift-specs";
 import type { MeetupRecommendation } from "@/lib/meetup";
@@ -150,6 +151,7 @@ export function SkiApp() {
   const [match, setMatch] = useState<Match | null>(null);
   const prevFixRef = useRef<LiveFix | null>(null);
   const prevMatchRef = useRef<Match | null>(null);
+  const liveSegmentRef = useRef<LiveSegmentTracker | null>(null);
   const latestSessionFixRef = useRef<SessionFixInput | null>(null);
 
   // Outing recorder (one record per day)
@@ -363,10 +365,20 @@ export function SkiApp() {
         }
       }
 
-      const matched = matchHere(lon, lat, {
+      // Keep the existing input to outing recording; live status uses its own tracking.
+      const recordedMatch = matchHere(lon, lat, {
         speedMps: speed,
         climbMps,
         prevSegId: prevMatchRef.current?.segId ?? null,
+      });
+      liveSegmentRef.current ??= new LiveSegmentTracker();
+      const matched = liveSegmentRef.current.update({
+        lon,
+        lat,
+        t: now,
+        speed: pos.coords.speed ?? (prev && speed > 0 ? speed : null),
+        accuracy: acc,
+        ele,
       });
 
       const fix: LiveFix = {
@@ -381,7 +393,7 @@ export function SkiApp() {
       };
 
       prevFixRef.current = fix;
-      prevMatchRef.current = matched;
+      prevMatchRef.current = recordedMatch;
       latestSessionFixRef.current = {
         lon,
         lat,
@@ -404,7 +416,7 @@ export function SkiApp() {
         speedMps: speed,
         accuracy: pos.coords.accuracy,
         ele,
-        match: matched,
+        match: recordedMatch,
       });
     };
 
@@ -783,8 +795,12 @@ export function SkiApp() {
           agoLabel: rel.stale ? rel.text : undefined,
           unreadDmCount: session.unreadByFriend[m.id] ?? 0,
           speed: m.speed,
-          segName: m.segName,
-          segKind: m.segKind,
+          segName: m.liveSegment
+            ? (m.liveSegment.segId ? (segmentById(m.liveSegment.segId)?.name ?? null) : null)
+            : m.segName,
+          segKind: m.liveSegment
+            ? (m.liveSegment.segId ? (segmentById(m.liveSegment.segId)?.kind ?? null) : null)
+            : m.segKind,
         };
       });
   }, [session.members, session.creds?.memberId, session.unreadByFriend, nowMs, resolveMemberDisplayName]);
