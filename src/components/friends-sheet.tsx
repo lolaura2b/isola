@@ -5,7 +5,6 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
-  Pencil,
   QrCode,
   Radio,
   Send,
@@ -86,7 +85,6 @@ export function FriendsSheet({
   onEnableGps,
   onCreate,
   onJoin,
-  onUpdateProfile,
   onLeave,
   onKick,
   onSendSos,
@@ -116,7 +114,6 @@ export function FriendsSheet({
   onEnableGps: () => void;
   onCreate: (name: string, avatar?: AvatarId | null) => Promise<unknown>;
   onJoin: (code: string, name: string, avatar?: AvatarId | null) => Promise<unknown>;
-  onUpdateProfile?: (input: { name?: string; avatar?: AvatarId | null }) => Promise<unknown>;
   onLeave: () => Promise<void>;
   onKick: (targetId: string) => Promise<void>;
   onSendSos: () => Promise<boolean>;
@@ -142,13 +139,6 @@ export function FriendsSheet({
   useEffect(() => {
     if (showRdv) rdvRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [showRdv]);
-  const [editingProfile, setEditingProfile] = useState(false);
-  const [profileName, setProfileName] = useState(creds?.name ?? defaultName);
-  const [profileAvatar, setProfileAvatar] = useState<AvatarId | null>(
-    (creds?.avatar as AvatarId | null | undefined) ?? defaultAvatar,
-  );
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [profileSavedToast, setProfileSavedToast] = useState(false);
   const nowMs = useVisibleClock(15000);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -161,20 +151,14 @@ export function FriendsSheet({
   }, [initialJoinCode]);
 
   useEffect(() => {
-    if (creds) {
-      setProfileName(creds.name);
-      setProfileAvatar((creds.avatar as AvatarId | null | undefined) ?? defaultAvatar);
-    }
-  }, [creds, defaultAvatar]);
-
-  useEffect(() => {
     onChatOpenChange(Boolean(creds && tab === "chat"));
     return () => onChatOpenChange(false);
   }, [creds, tab, onChatOpenChange]);
 
   useEffect(() => {
     if (tab === "chat") {
-      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      const list = chatEndRef.current?.parentElement;
+      if (list) list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
     }
   }, [messages.length, tab]);
 
@@ -228,29 +212,6 @@ export function FriendsSheet({
     setSendingMsg(false);
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onUpdateProfile || savingProfile) return;
-    setSavingProfile(true);
-    try {
-      const res = await onUpdateProfile({
-        name: profileName.trim() || "Skieur",
-        avatar: profileAvatar,
-      });
-      if (res) {
-        setEditingProfile(false);
-        setProfileSavedToast(true);
-        window.setTimeout(() => setProfileSavedToast(false), 2200);
-      }
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const meMember = creds ? members.find((m) => m.id === creds.memberId) : null;
-  const meDisplayName = meMember?.name ?? creds?.name ?? defaultName;
-  const meAvatar = (meMember?.avatar ?? creds?.avatar ?? defaultAvatar) as AvatarId | null;
-  const meGlyph = skierBadgeGlyph(meDisplayName, meAvatar);
   const groupMessages = messages.filter((m) => !m.recipientId);
   const mySos = creds
     ? (activeSos(pings, members, nowMs).find((p) => p.memberId === creds.memberId) ?? null)
@@ -265,32 +226,42 @@ export function FriendsSheet({
       {/* Draggable Header */}
       <div
         {...dragHandlers}
-        className="shrink-0 cursor-grab select-none px-4 pt-3 pb-2 active:cursor-grabbing"
+        className={`shrink-0 cursor-grab select-none px-4 active:cursor-grabbing ${creds ? "pt-2 pb-1" : "pt-3 pb-2"}`}
       >
-        <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-slate-300" />
+        <div className={`mx-auto h-1.5 w-11 rounded-full bg-slate-300 ${creds ? "mb-1" : "mb-2.5"}`} />
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex size-9 items-center justify-center rounded-2xl bg-[#0ea5e9]/12 text-[#0ea5e9]">
-              <Users className="size-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-xl font-bold leading-tight text-slate-950">
-                {creds ? `Session ${creds.code}` : "Skier entre amis"}
+          {creds ? (
+            <div className="min-w-0 flex-1">
+              <h2 className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap font-display text-lg font-bold leading-tight text-slate-950 max-[359px]:text-base">
+                <span>Session {creds.code}</span>
+                <span className="truncate font-sans text-sm font-medium text-slate-500">
+                  · {members.length}/8 skieurs
+                </span>
               </h2>
-              <p className="text-xs text-slate-500">
-                {creds
-                  ? syncStatus === "retrying"
-                    ? "Réseau faible · reconnexion auto…"
-                    : `${members.length} / 8 skieurs`
-                  : "Partage ta position et discute avec tes amis"}
-              </p>
+              {syncStatus === "retrying" && (
+                <p className="text-xs text-amber-700">Réseau faible · reconnexion auto…</p>
+              )}
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <div className="flex size-9 items-center justify-center rounded-2xl bg-[#0ea5e9]/12 text-[#0ea5e9]">
+                <Users className="size-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-xl font-bold leading-tight text-slate-950">
+                  Skier entre amis
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Partage ta position et discute avec tes amis
+                </p>
+              </div>
+            </div>
+          )}
           <button
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:bg-slate-200"
+            className={`flex shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:bg-slate-200 ${creds ? "size-11" : "size-9"}`}
           >
             <X className="size-5" />
           </button>
@@ -304,7 +275,7 @@ export function FriendsSheet({
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-4 pb-5">
+      <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 ${creds ? "pb-2" : "pb-5"}`}>
         {!creds ? (
           /* Create / Join Flow */
           <div className="space-y-4 pt-1">
@@ -384,52 +355,47 @@ export function FriendsSheet({
           </div>
         ) : (
           /* Active Session View */
-          <div className="space-y-3.5 pt-1">
+          <div className="space-y-2 pt-1">
             {/* Invite Bar + QR Code */}
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Code d&apos;invitation
-                  </span>
-                  <div className="font-display text-2xl font-bold tracking-[0.18em] text-slate-950">
-                    {creds.code}
-                  </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <div className="flex h-11 min-w-0 flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 px-3 font-display text-lg font-bold tracking-[0.12em] text-slate-950">
+                  <span className="sr-only">Code d&apos;invitation : </span>
+                  {creds.code}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleShareInvite()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0ea5e9] px-3 py-2 text-xs font-semibold text-white active:scale-95"
-                  >
-                    <Share2 className="size-3.5" />
-                    Inviter
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyInvite()}
-                    aria-label="Copier le lien"
-                    className="flex size-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 active:scale-95"
-                  >
-                    {copied ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowQr((s) => !s)}
-                    aria-label="Afficher le QR code"
-                    className={`flex size-9 items-center justify-center rounded-xl border active:scale-95 ${
-                      showQr
-                        ? "border-[#0b1f3a] bg-[#0b1f3a] text-white"
-                        : "border-slate-200 bg-white text-slate-700"
-                    }`}
-                  >
-                    <QrCode className="size-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleShareInvite()}
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0ea5e9] px-4 text-sm font-semibold text-white active:scale-95"
+                >
+                  <Share2 className="size-4" />
+                  Inviter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInvite()}
+                  aria-label="Copier le lien"
+                  className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 active:scale-95"
+                >
+                  {copied ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQr((s) => !s)}
+                  aria-label="Afficher le QR code"
+                  aria-expanded={showQr}
+                  className={`flex size-11 shrink-0 items-center justify-center rounded-xl border active:scale-95 ${
+                    showQr
+                      ? "border-[#0b1f3a] bg-[#0b1f3a] text-white"
+                      : "border-slate-200 bg-white text-slate-700"
+                  }`}
+                >
+                  <QrCode className="size-4" />
+                </button>
               </div>
 
               {showQr && qrDataUrl && (
-                <div className="mt-3 flex flex-col items-center rounded-2xl border border-slate-200 bg-white p-3">
+                <div className="mt-2 flex flex-col items-center rounded-2xl border border-slate-200 bg-white p-3">
                   <img
                     src={qrDataUrl}
                     alt={`QR code pour rejoindre le groupe ${creds.code}`}
@@ -442,95 +408,16 @@ export function FriendsSheet({
               )}
             </div>
 
-            {/* Live Self Profile Card (Edit name + avatar anytime) */}
-            {onUpdateProfile && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-[0_1px_2px_rgba(15,29,42,0.03)]">
-                {!editingProfile ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={`flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-white shadow-xs ${
-                          meGlyph.avatarId ? "bg-white" : SKIER_BG[creds.colorIndex % SKIER_BG.length]
-                        } text-sm font-bold`}
-                      >
-                        {meGlyph.avatarId ? <AvatarFace id={meGlyph.avatarId} size={36} /> : meGlyph.text}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-slate-900">
-                          {meDisplayName}{" "}
-                          <span className="font-normal text-slate-500">(mon profil)</span>
-                        </p>
-                        {profileSavedToast && (
-                          <p className="text-[11px] text-slate-500">Profil mis à jour !</p>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileName(meDisplayName);
-                        setProfileAvatar(meAvatar);
-                        setEditingProfile(true);
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#0ea5e9] hover:text-[#0369a1] active:scale-95"
-                    >
-                      <Pencil className="size-3.5" />
-                      Modifier
-                    </button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleSaveProfile} className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-800">Mon profil live</span>
-                      <button
-                        type="button"
-                        onClick={() => setEditingProfile(false)}
-                        aria-label="Annuler"
-                        className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
-                      >
-                        <X className="size-4" />
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={profileName}
-                      onChange={(e) => setProfileName(e.target.value)}
-                      maxLength={22}
-                      placeholder="Ton prénom"
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
-                    />
-                    <AvatarPicker value={profileAvatar} onChange={setProfileAvatar} />
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingProfile(false)}
-                        className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-600"
-                      >
-                        Annuler
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={savingProfile}
-                        className="flex-1 rounded-xl bg-[#0b1f3a] py-2 text-xs font-bold text-white active:scale-[0.98] disabled:opacity-50"
-                      >
-                        {savingProfile ? "Enregistrement…" : "Enregistrer"}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            )}
-
             {/* GPS prompt if off */}
             {!gpsActive && (
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3">
                 <p className="text-xs font-medium text-amber-900">
                   GPS coupé
                 </p>
                 <button
                   type="button"
                   onClick={onEnableGps}
-                  className="shrink-0 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  className="min-h-11 shrink-0 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white"
                 >
                   Activer GPS
                 </button>
@@ -542,7 +429,8 @@ export function FriendsSheet({
               <button
                 type="button"
                 onClick={() => setTab("skiers")}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+                aria-pressed={tab === "skiers"}
+                className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-1 text-sm font-semibold transition ${
                   tab === "skiers" ? "bg-white text-slate-950 shadow-sm" : "text-slate-600"
                 }`}
               >
@@ -552,7 +440,8 @@ export function FriendsSheet({
               <button
                 type="button"
                 onClick={() => setTab("chat")}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+                aria-pressed={tab === "chat"}
+                className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-1 text-sm font-semibold transition ${
                   tab === "chat" ? "bg-white text-slate-950 shadow-sm" : "text-slate-600"
                 }`}
               >
@@ -567,7 +456,7 @@ export function FriendsSheet({
             </div>
 
             {tab === "skiers" ? (
-              <div className="space-y-3.5">
+              <div className="space-y-1.5">
                 {/* SOS envoyé : reste en haut pour être bien visible */}
                 {mySos && (
                   <SosControl
@@ -576,6 +465,116 @@ export function FriendsSheet({
                     onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
                   />
                 )}
+
+                {/* Members List */}
+                <div>
+                  <div aria-label="Skieurs du groupe" role="list" className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
+                    {members.map((m) => {
+                      const isMe = m.id === creds.memberId;
+                      const mDisplayName = isMe ? m.name : displayNameOf(m.id, m.name);
+                      const mGlyph = skierBadgeGlyph(mDisplayName, m.avatar);
+                      const rel = formatRelativeTime(m.lastFixAt, nowMs);
+                      const hasPos = m.lon != null && m.lat != null;
+                      const liveLocation = hasPos
+                        ? locateSkierOnDomain({ lat: m.lat, lon: m.lon, speed: m.speed })
+                        : null;
+                      return (
+                        <div
+                          key={m.id}
+                          role="listitem"
+                          className="flex items-center justify-between gap-1 bg-white px-2 py-1"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!isMe && onSelectFriend) {
+                                onSelectFriend(m);
+                              } else if (hasPos) {
+                                onLocateMember(m);
+                              }
+                            }}
+                            className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 text-left"
+                          >
+                            <span
+                              className={`flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-white shadow-xs ${
+                                mGlyph.avatarId ? "bg-white ring-1 ring-slate-200" : SKIER_BG[m.colorIndex % SKIER_BG.length]
+                              } text-sm font-bold ${
+                                rel.stale ? "opacity-65" : ""
+                              }`}
+                            >
+                              {mGlyph.avatarId ? <AvatarFace id={mGlyph.avatarId} size={40} /> : mGlyph.text}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-sm font-semibold text-slate-950">
+                                  {mDisplayName} {isMe ? "(toi)" : ""}
+                                </span>
+                                {m.role === "admin" && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    Chef
+                                  </span>
+                                )}
+                                {!isMe && (unreadByFriend[m.id] ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    💬 {unreadByFriend[m.id]}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="truncate text-xs text-slate-500">
+                                {liveLocation ? (
+                                  <span className="font-medium text-[#0369a1]">
+                                    {liveLocation.shortLabel} ·{" "}
+                                  </span>
+                                ) : m.segName ? (
+                                  `${m.segName} · `
+                                ) : null}
+                                {liveLocation?.ele != null
+                                  ? `${formatAltitude(liveLocation.ele)} · `
+                                  : ""}
+                                {!rel.stale && m.speed != null
+                                  ? (() => {
+                                      const sp = formatFriendSpeed(m.speed, {
+                                        accuracy: m.accuracy,
+                                        lastFixAt: m.lastFixAt,
+                                        nowMs,
+                                      });
+                                      return sp !== "À l'arrêt" && sp !== "—" ? `${sp} · ` : "";
+                                    })()
+                                  : ""}
+                                <span className={rel.stale ? "text-amber-600" : "text-emerald-600 font-medium"}>
+                                  {rel.text}
+                                </span>
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center">
+                            {hasPos && (
+                              <button
+                                type="button"
+                                onClick={() => onLocateMember(m)}
+                                aria-label={`Voir ${mDisplayName} sur la carte`}
+                                className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-slate-50 text-slate-700 active:scale-95 active:bg-slate-100"
+                              >
+                                <MapPin className="size-4" />
+                              </button>
+                            )}
+                            {creds.role === "admin" && !isMe && (
+                              <button
+                                type="button"
+                                onClick={() => void onKick(m.id)}
+                                aria-label={`Retirer ${mDisplayName}`}
+                                className="flex h-11 w-9 shrink-0 items-center justify-center rounded-xl text-red-500 active:scale-95 active:bg-red-50"
+                              >
+                                <UserMinus className="size-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* Map pins */}
                 {pins.length > 0 && (
@@ -633,121 +632,11 @@ export function FriendsSheet({
                   </div>
                 )}
 
-                {/* Members List */}
-                <div>
-                  <p className="mb-1.5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Skieurs du groupe
-                  </p>
-                  <div className="space-y-1.5">
-                    {members.map((m) => {
-                      const isMe = m.id === creds.memberId;
-                      const mDisplayName = isMe ? m.name : displayNameOf(m.id, m.name);
-                      const mGlyph = skierBadgeGlyph(mDisplayName, m.avatar);
-                      const rel = formatRelativeTime(m.lastFixAt, nowMs);
-                      const hasPos = m.lon != null && m.lat != null;
-                      const liveLocation = hasPos
-                        ? locateSkierOnDomain({ lat: m.lat, lon: m.lon, speed: m.speed })
-                        : null;
-                      return (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-white px-3 py-2.5 shadow-[0_1px_2px_rgba(15,29,42,0.04)]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!isMe && onSelectFriend) {
-                                onSelectFriend(m);
-                              } else if (hasPos) {
-                                onLocateMember(m);
-                              }
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                          >
-                            <span
-                              className={`flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-white shadow-xs ${
-                                mGlyph.avatarId ? "bg-white ring-1 ring-slate-200" : SKIER_BG[m.colorIndex % SKIER_BG.length]
-                              } text-sm font-bold ${
-                                rel.stale ? "opacity-65" : ""
-                              }`}
-                            >
-                              {mGlyph.avatarId ? <AvatarFace id={mGlyph.avatarId} size={40} /> : mGlyph.text}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-sm font-semibold text-slate-950">
-                                  {mDisplayName} {isMe ? "(toi)" : ""}
-                                </span>
-                                {m.role === "admin" && (
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                                    Chef
-                                  </span>
-                                )}
-                                {!isMe && (unreadByFriend[m.id] ?? 0) > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                    💬 {unreadByFriend[m.id]}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="truncate text-xs text-slate-500">
-                                {liveLocation ? (
-                                  <span className="font-medium text-[#0369a1]">
-                                    {liveLocation.shortLabel} ·{" "}
-                                  </span>
-                                ) : m.segName ? (
-                                  `${m.segName} · `
-                                ) : null}
-                                {liveLocation?.ele != null
-                                  ? `${formatAltitude(liveLocation.ele)} · `
-                                  : ""}
-                                {!rel.stale && m.speed != null
-                                  ? (() => {
-                                      const sp = formatFriendSpeed(m.speed, {
-                                        accuracy: m.accuracy,
-                                        lastFixAt: m.lastFixAt,
-                                        nowMs,
-                                      });
-                                      return sp !== "À l'arrêt" && sp !== "—" ? `${sp} · ` : "";
-                                    })()
-                                  : ""}
-                                <span className={rel.stale ? "text-amber-600" : "text-emerald-600 font-medium"}>
-                                  {rel.text}
-                                </span>
-                              </p>
-                            </div>
-                          </button>
-
-                          <div className="flex items-center gap-1">
-                            {hasPos && (
-                              <button
-                                type="button"
-                                onClick={() => onLocateMember(m)}
-                                aria-label={`Voir ${mDisplayName} sur la carte`}
-                                className="flex size-8 items-center justify-center rounded-xl bg-slate-100 text-slate-700 active:scale-95"
-                              >
-                                <MapPin className="size-4" />
-                              </button>
-                            )}
-                            {creds.role === "admin" && !isMe && (
-                              <button
-                                type="button"
-                                onClick={() => void onKick(m.id)}
-                                aria-label={`Retirer ${mDisplayName}`}
-                                className="flex size-8 items-center justify-center rounded-xl bg-red-50 text-red-600 active:scale-95"
-                              >
-                                <UserMinus className="size-4" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
                 {/* Petit SOS discret, juste au-dessus de « Quitter la session » */}
+                <div className="flex flex-wrap items-center justify-between gap-1 [&>div]:w-full">
                 {!mySos && (
                   <SosControl
+                    discrete
                     mine={mySos}
                     onSend={onSendSos}
                     onCancel={(sos) => onDeletePing?.(sos.id) ?? Promise.resolve(false)}
@@ -758,11 +647,12 @@ export function FriendsSheet({
                 <button
                   type="button"
                   onClick={() => void onLeave()}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-600 active:bg-slate-50"
+                  className="ml-auto flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium text-slate-500 active:bg-slate-50"
                 >
                   <LogOut className="size-3.5" />
                   Quitter la session
                 </button>
+                </div>
               </div>
             ) : (
               /* Group Chat Tab */
@@ -778,7 +668,7 @@ export function FriendsSheet({
                   <button
                     type="button"
                     onClick={() => setShowRdv(true)}
-                    className="mb-2.5 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-3 text-sm font-bold text-[#0369a1] active:scale-[0.98]"
+                    className="mb-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border border-[#bae6fd] bg-[#e0f2fe] px-3 text-sm font-semibold text-[#0369a1] active:scale-[0.98]"
                   >
                     <MapPin className="size-4" />
                     Point de rencontre
@@ -786,7 +676,7 @@ export function FriendsSheet({
                 )}
                 <div
                   className={`space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3 ${
-                    showRdv ? "max-h-[16dvh] min-h-[72px]" : "max-h-[38dvh] min-h-[200px]"
+                    showRdv ? "max-h-[16dvh] min-h-[72px]" : "h-[38dvh] min-h-[200px] max-h-[440px]"
                   }`}
                 >
                   {groupMessages.length === 0 ? (
@@ -843,7 +733,8 @@ export function FriendsSheet({
                     onChange={(e) => setChatText(e.target.value)}
                     maxLength={400}
                     placeholder="Écrire au groupe…"
-                    className="flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
+                    aria-label="Écrire au groupe"
+                    className="h-11 min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-900 outline-none focus:border-[#0ea5e9] focus:bg-white"
                   />
                   <button
                     type="submit"

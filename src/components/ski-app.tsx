@@ -855,17 +855,6 @@ export function SkiApp() {
     return joined;
   };
 
-  const handleUpdateProfile = async (input: { name?: string; avatar?: AvatarId | null }) => {
-    const res = await session.updateProfile(input);
-    if (res) {
-      persistSelfProfile({
-        name: res.name,
-        avatar: (res.avatar as AvatarId | null) ?? null,
-      });
-    }
-    return res;
-  };
-
   const locateMember = (m: SessionMember) => {
     if (m.lon == null || m.lat == null) return;
     setSheet(null);
@@ -1627,7 +1616,6 @@ export function SkiApp() {
             onEnableGps={() => setGpsEnabled(true)}
             onCreate={handleCreateSession}
             onJoin={handleJoinSession}
-            onUpdateProfile={handleUpdateProfile}
             onLeave={session.leave}
             onKick={session.kick}
             onSendSos={() => {
