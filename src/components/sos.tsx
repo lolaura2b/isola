@@ -119,11 +119,11 @@ export function SosControl({
       aria-label="SOS : alerter tout le groupe"
       className={
           discrete
-            ? "flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-red-600 active:scale-[0.98] active:bg-red-50"
+            ? "flex min-h-13 w-full items-center justify-center gap-1.5 rounded-xl border border-red-500 bg-red-50 px-2 py-2 text-sm leading-tight font-bold text-red-600 transition active:scale-[0.98] active:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
             : "mx-auto flex h-10 items-center justify-center gap-1.5 rounded-full border border-red-200 bg-white px-5 text-sm font-bold text-red-600 active:scale-[0.98] active:bg-red-50"
         }
     >
-      <Siren className="size-4" />
+      <Siren className={discrete ? "size-5 shrink-0" : "size-4"} />
       SOS
     </button>
   );

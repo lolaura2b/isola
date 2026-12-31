@@ -632,8 +632,8 @@ export function FriendsSheet({
                   </div>
                 )}
 
-                {/* Petit SOS discret, juste au-dessus de « Quitter la session » */}
-                <div className="flex flex-wrap items-center justify-between gap-1 [&>div]:w-full">
+                {/* SOS et quitter la session */}
+                <div className="grid grid-cols-2 gap-2 pt-0.5 [&>div]:col-span-2">
                 {!mySos && (
                   <SosControl
                     discrete
@@ -647,9 +647,9 @@ export function FriendsSheet({
                 <button
                   type="button"
                   onClick={() => void onLeave()}
-                  className="ml-auto flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium text-slate-500 active:bg-slate-50"
+                  className={`flex min-h-13 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-400 bg-white px-2 py-2 text-center text-sm leading-tight font-semibold text-slate-700 transition active:scale-[0.98] active:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500 max-[359px]:text-xs ${mySos ? "col-span-2" : ""}`}
                 >
-                  <LogOut className="size-3.5" />
+                  <LogOut className="size-4 shrink-0" aria-hidden="true" />
                   Quitter la session
                 </button>
                 </div>
