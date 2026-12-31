@@ -111,6 +111,7 @@ function matchedToFix(
       v: src.v,
       topV,
       gpsV: raw.speedMps,
+      phoneV: raw.reportedSpeedMps,
     },
   };
 }
