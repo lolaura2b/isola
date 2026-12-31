@@ -32,9 +32,14 @@ export const FALLBACK_MIN_SHARE = 0.15;
 export const INTRO_DURATION_SEC = 1.8;
 export const OUTRO_DURATION_SEC = 2.8;
 
-export const REPLAY_SPEED_MIN = 0.5;
-export const REPLAY_SPEED_MAX = 4;
-export const REPLAY_SPEED_DEFAULT = 1;
+/** Displayed replay speeds; ×1 sits in the middle of the slider. */
+export const REPLAY_SPEED_STEPS = [0.25, 0.4, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
+export const REPLAY_SPEED_DEFAULT_INDEX = 4;
+/** Displayed ×1 plays at half the original animation pace (old ×0.5). */
+export const REPLAY_SPEED_BASE = 0.5;
+export const REPLAY_SPEED_MIN = REPLAY_SPEED_STEPS[0] * REPLAY_SPEED_BASE;
+export const REPLAY_SPEED_MAX = REPLAY_SPEED_STEPS[REPLAY_SPEED_STEPS.length - 1] * REPLAY_SPEED_BASE;
+export const REPLAY_SPEED_DEFAULT = REPLAY_SPEED_STEPS[REPLAY_SPEED_DEFAULT_INDEX] * REPLAY_SPEED_BASE;
 
 export type ReplayPoint = { x: number; y: number };
 
