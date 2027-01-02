@@ -14,6 +14,7 @@ object SessionPrefs {
     private const val PREFS_NAME = "isola_native_prefs"
     private const val KEY_SESSION_JSON = "active_session_json"
     private const val KEY_BG_PROMPTED = "bg_location_prompted"
+    private const val KEY_STOPPED_AT = "notif_stopped_at_ms"
 
     fun saveSession(context: Context, json: String?) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -70,5 +71,21 @@ object SessionPrefs {
             .edit()
             .putBoolean(KEY_BG_PROMPTED, true)
             .apply()
+    }
+
+    fun saveStoppedAt(context: Context, timestampMs: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_STOPPED_AT, timestampMs)
+            .apply()
+    }
+
+    fun takeStoppedAt(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ts = prefs.getLong(KEY_STOPPED_AT, 0L)
+        if (ts > 0L) {
+            prefs.edit().remove(KEY_STOPPED_AT).apply()
+        }
+        return ts
     }
 }
