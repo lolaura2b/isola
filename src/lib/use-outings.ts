@@ -3,6 +3,7 @@ import { fixLogSourceOf, replayFixLog, type FixLogSource } from "@/lib/fix-log";
 import { cleanAndRecord, emptyCleanState, flushClean, type CleanState } from "@/lib/outing-clean";
 import { preserveNativeFixes } from "@/lib/trace-store";
 import { getIsolaNative } from "@/lib/native-bridge";
+import { readNativeStoppedAt } from "@/lib/app-lifecycle";
 import {
   deleteDay,
   emptyJournal,
@@ -103,7 +104,14 @@ export function useOutings() {
     ref.current = loaded;
     loadedRef.current = true;
     setJournal(loaded);
+    const applyStoppedAt = (t: number) => {
+      const stoppedAt = readNativeStoppedAt(getIsolaNative(), t);
+      if (stoppedAt != null) {
+        commit(pauseOuting(ref.current, stoppedAt), true);
+      }
+    };
     drain(true);
+    applyStoppedAt(Date.now());
     commit(rollover(ref.current, Date.now()), true);
     let timer: number | null = null;
     const stopTimer = () => {
@@ -126,6 +134,7 @@ export function useOutings() {
       const t = Date.now();
       setNow(t);
       drain(true);
+      applyStoppedAt(t);
       commit(rollover(ref.current, t), true);
       flush();
     };

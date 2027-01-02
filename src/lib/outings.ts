@@ -218,7 +218,7 @@ export function pauseOuting(j: OutingJournal, now: number): OutingJournal {
   const base = rollover(j, now);
   const d = todayOf(base, now);
   if (!d || d.status !== "running") return base;
-  return withDay(base, { ...stopClock(d, now, "paused"), lastSeenAt: now });
+  return withDay(base, { ...stopClock(d, now, "paused"), lastSeenAt: Math.max(d.lastSeenAt, now) });
 }
 
 export function finishOuting(j: OutingJournal, now: number): OutingJournal {
