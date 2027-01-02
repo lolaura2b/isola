@@ -92,6 +92,15 @@ import { isSos, pingGlyph, sosFirstName, sosPayload } from "@/lib/sos";
 import { useSos } from "@/lib/use-sos";
 import { RDV_PIN_PREFIX, activeRdvPins, encodeRdv, rdvSpotForMeetup, type RdvSpot } from "@/lib/rdv";
 import { getIsolaNative } from "@/lib/native-bridge";
+import { AppOffScreen, QuitAppButton } from "@/components/quit-app-controls";
+import {
+  executeAppQuit,
+  isAppOffNow,
+  loadAppOff,
+  readNativeTracking,
+  saveAppOff,
+  shouldAutoStopGps,
+} from "@/lib/app-lifecycle";
 import {
   closedSegmentIdsOf,
   unknownSegmentIdsOf,
@@ -128,6 +137,33 @@ function loadInitialSelfProfile(): SelfProfile {
 }
 
 export function SkiApp() {
+  const [appOff, setAppOff] = useState(false);
+
+  useEffect(() => {
+    if (loadAppOff(typeof window !== "undefined" ? window.localStorage : null)) {
+      setAppOff(true);
+    }
+  }, []);
+
+  const handleReopen = useCallback(() => {
+    saveAppOff(typeof window !== "undefined" ? window.localStorage : null, false);
+    const native = getIsolaNative();
+    try {
+      native?.setTrackingEnabled?.(true);
+    } catch {
+      // ignore bridge errors
+    }
+    setAppOff(false);
+  }, []);
+
+  if (appOff) {
+    return <AppOffScreen onReopen={handleReopen} />;
+  }
+
+  return <SkiAppActive onEnterOffScreen={() => setAppOff(true)} />;
+}
+
+function SkiAppActive({ onEnterOffScreen }: { onEnterOffScreen: () => void }) {
   // Navigation & Search state
   const [sheet, setSheet] = useState<Sheet>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -279,11 +315,14 @@ export function SkiApp() {
 
   // Optional native Android ForegroundService bridge (no-op in normal browsers)
   useEffect(() => {
+    if (isAppOffNow()) return;
     const native = getIsolaNative();
     if (!native) return;
-    if (native.isTrackingEnabled?.()) {
-      setGpsEnabled(true);
-    }
+    const syncFromNative = () => {
+      const active = readNativeTracking(native);
+      if (active != null) setGpsEnabled(active);
+    };
+    syncFromNative();
     window.__isolaNativeTrackingState = (active: boolean) => {
       setGpsEnabled(active);
     };
@@ -291,9 +330,17 @@ export function SkiApp() {
       if (typeof document !== "undefined") {
         document.documentElement.dataset.pageHidden = active ? "" : "1";
       }
+      if (active) syncFromNative();
       window.dispatchEvent(new Event("isola-native-foreground"));
     };
+    const onVis = () => {
+      if (document.visibilityState === "visible") syncFromNative();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", syncFromNative);
     return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", syncFromNative);
       delete window.__isolaNativeTrackingState;
       delete window.__isolaNativeForeground;
     };
@@ -301,6 +348,7 @@ export function SkiApp() {
 
   const trackingSyncedRef = useRef<boolean | null>(null);
   useEffect(() => {
+    if (isAppOffNow()) return;
     const native = getIsolaNative();
     if (!native) return;
     const prev = trackingSyncedRef.current;
@@ -876,6 +924,48 @@ export function SkiApp() {
     return joined;
   };
 
+  const handleFinishOuting = () => {
+    outings.finish();
+    if (
+      shouldAutoStopGps({
+        hasRunningOuting: false,
+        inSession: Boolean(session.creds),
+        hasActiveSos: sos.all.length > 0,
+      })
+    ) {
+      setGpsEnabled(false);
+      setFollow(false);
+    }
+  };
+
+  const handleLeaveSession = async () => {
+    await session.leave();
+    if (
+      shouldAutoStopGps({
+        hasRunningOuting: todayOuting?.status === "running",
+        inSession: false,
+        hasActiveSos: false,
+      })
+    ) {
+      setGpsEnabled(false);
+      setFollow(false);
+    }
+  };
+
+  const handleQuitApp = async () => {
+    await executeAppQuit({
+      native: getIsolaNative(),
+      storage: typeof window !== "undefined" ? window.localStorage : null,
+      pauseOuting: outings.pause,
+      stopGps: () => {
+        setGpsEnabled(false);
+        setFollow(false);
+      },
+      shutdownSession: session.shutdown,
+      enterOffScreen: onEnterOffScreen,
+    });
+  };
+
   const locateMember = (m: SessionMember) => {
     if (m.lon == null || m.lat == null) return;
     setSheet(null);
@@ -1083,18 +1173,19 @@ export function SkiApp() {
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             {gpsStatus === "live" && meFix && (
-              <>
-                <span className="font-display text-sm font-bold text-slate-950">
-                  {formatKmh(meFix.speed)} <span className="text-[10px] font-medium text-slate-500">km/h</span>
+              <div className="flex flex-col items-end justify-center leading-tight whitespace-nowrap">
+                <span className="font-display text-sm leading-4 font-bold whitespace-nowrap text-slate-950">
+                  {formatKmh(meFix.speed)}{" "}
+                  <span className="text-[10px] font-medium text-slate-500">km/h</span>
                 </span>
                 {meFix.ele != null && (
-                  <span className="text-[11px] font-semibold text-slate-600">
+                  <span className="text-[11px] leading-4 font-semibold whitespace-nowrap text-slate-600">
                     {Math.round(meFix.ele)} m
                   </span>
                 )}
-              </>
+              </div>
             )}
             <button
               type="button"
@@ -1107,7 +1198,7 @@ export function SkiApp() {
                   setFollow(true);
                 }
               }}
-              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition ${
                 gpsEnabled
                   ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                   : "bg-[#0b1f3a] text-white"
@@ -1115,6 +1206,7 @@ export function SkiApp() {
             >
               {gpsEnabled ? "GPS ON" : "Activer GPS"}
             </button>
+            <QuitAppButton onConfirm={handleQuitApp} />
           </div>
           </div>
           {gpsStatus === "denied" && (
@@ -1347,7 +1439,7 @@ export function SkiApp() {
         {sheet?.kind === "domain" && (
           <div
             style={domainSheetDrag.dragStyle}
-            className="pointer-events-auto mx-auto flex max-h-[min(80dvh,calc(100dvh_-_var(--fn-space,_60px)_-_8px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
+            className="pointer-events-auto mx-auto flex max-h-[min(80dvh,calc(100dvh_-_var(--fn-space,_60px)_-_144px_-_env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200/90 bg-white text-slate-900 shadow-2xl"
           >
             <div
               {...domainSheetDrag.dragHandlers}
@@ -1637,7 +1729,7 @@ export function SkiApp() {
             onEnableGps={() => setGpsEnabled(true)}
             onCreate={handleCreateSession}
             onJoin={handleJoinSession}
-            onLeave={session.leave}
+            onLeave={handleLeaveSession}
             onKick={session.kick}
             onSendSos={() => {
               if (!gpsEnabled) setGpsEnabled(true);
@@ -1657,7 +1749,7 @@ export function SkiApp() {
         {sheet?.kind === "outing" && (
           <div
             style={outingSheetDrag.dragStyle}
-            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh_-_84px_-_var(--fn-space,_60px))]" : "max-h-[calc(100dvh_-_104px_-_var(--fn-space,_60px))]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
+            className={`pointer-events-auto mx-auto flex ${outingExpanded ? "max-h-[calc(100dvh_-_var(--fn-space,_60px)_-_144px_-_env(safe-area-inset-top))]" : "max-h-[calc(100dvh_-_var(--fn-space,_60px)_-_144px_-_env(safe-area-inset-top))]"} w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200/90 bg-white/98 text-slate-900 shadow-2xl backdrop-blur-md`}
           >
             <div
               {...outingSheetDrag.dragHandlers}
@@ -1690,7 +1782,7 @@ export function SkiApp() {
                   outings.start();
                 }}
                 onPause={outings.pause}
-                onFinish={outings.finish}
+                onFinish={handleFinishOuting}
                 onDelete={outings.remove}
                 onExpand={setOutingExpanded}
               />

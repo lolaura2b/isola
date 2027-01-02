@@ -11,6 +11,7 @@ import {
 } from "@/lib/sessions-types";
 
 import { getIsolaNative } from "@/lib/native-bridge";
+import { isAppOffNow } from "@/lib/app-lifecycle";
 import { FriendSegmentTracker } from "@/lib/live-friends";
 import { PingOverrides, isSos } from "@/lib/sos";
 import {
@@ -66,9 +67,13 @@ function saveStoredCreds(creds: SessionCredentials | null) {
   }
 }
 
-async function postSession<T>(body: Record<string, unknown>, timeoutMs?: number): Promise<T> {
-  const ctrl = timeoutMs ? new AbortController() : null;
-  const timer = ctrl ? window.setTimeout(() => ctrl.abort(), timeoutMs) : null;
+async function postSession<T>(
+  body: Record<string, unknown>,
+  timeoutMs?: number,
+  externalCtrl?: AbortController,
+): Promise<T> {
+  const ctrl = externalCtrl ?? (timeoutMs ? new AbortController() : null);
+  const timer = ctrl && timeoutMs ? window.setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     return await sendSession<T>(body, ctrl?.signal);
   } finally {
@@ -179,6 +184,9 @@ export function useSkiSession(options: {
   const lastLocalFixRef = useRef<SessionFixInput | null>(null);
   const pushTimerRef = useRef<number | null>(null);
   const rescheduleRef = useRef<() => void>(() => {});
+  const clearTimersRef = useRef<() => void>(() => {});
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const shutdownRef = useRef(false);
 
   const gate = useCallback(
     () => (gateRef.current ??= new FixUploadGate(Boolean(getIsolaNative()))),
@@ -187,6 +195,7 @@ export function useSkiSession(options: {
 
   const runSync = useCallback(
     async (overrideCreds?: SessionCredentials | null) => {
+      if (shutdownRef.current || isAppOffNow()) return;
       const active = overrideCreds ?? credsRef.current;
       if (!active) return;
       const g = gate();
@@ -194,6 +203,8 @@ export function useSkiSession(options: {
       lastStartRef.current = startMs;
       g.observe(latestFixRef.current, startMs);
       const fix = gpsActiveRef.current ? g.pick(startMs) : null;
+      const ctrl = new AbortController();
+      abortCtrlRef.current = ctrl;
       try {
         const data = await postSession<SessionSyncPayload>(
           {
@@ -205,7 +216,9 @@ export function useSkiSession(options: {
             fix,
           },
           SYNC_TIMEOUT_MS,
+          ctrl,
         );
+        if (shutdownRef.current) return;
         const current = credsRef.current;
         if (!current || current.code !== active.code || current.memberId !== active.memberId) return;
         failuresRef.current = 0;
@@ -291,6 +304,7 @@ export function useSkiSession(options: {
           }
         }
       } catch (err) {
+        if (shutdownRef.current) return;
         const current = credsRef.current;
         if (!current || current.code !== active.code || current.memberId !== active.memberId) return;
         const e = err as Error & { code?: string; status?: number };
@@ -309,6 +323,7 @@ export function useSkiSession(options: {
   // One request at a time; a request made meanwhile runs right after, with the newest position.
   const syncNow = useCallback(
     (overrideCreds?: SessionCredentials | null): Promise<void> => {
+      if (shutdownRef.current || isAppOffNow()) return Promise.resolve();
       const start = () => {
         const p = runSync(overrideCreds).finally(() => {
           if (inFlightRef.current === p) inFlightRef.current = null;
@@ -335,7 +350,7 @@ export function useSkiSession(options: {
     const prev = lastLocalFixRef.current;
     const moving = isMovingSample(prev, fix);
     if (moving || !prev) lastLocalFixRef.current = fix;
-    if (!credsRef.current || !gpsActiveRef.current || !pageIsActive()) return;
+    if (shutdownRef.current || !credsRef.current || !gpsActiveRef.current || !pageIsActive()) return;
     if (moving) motionRef.current.noteLocalMove(nowMs);
     if (!moving && prev) return;
     if (pushTimerRef.current != null) return;
@@ -362,7 +377,7 @@ export function useSkiSession(options: {
     let timer: number | null = null;
 
     const schedule = () => {
-      if (stopped) return;
+      if (stopped || shutdownRef.current) return;
       if (timer != null) window.clearTimeout(timer);
       const delay = nextPollDelay({
         hasOthers: hasOthersRef.current,
@@ -394,7 +409,9 @@ export function useSkiSession(options: {
       void (inFlightRef.current ?? syncNow()).then(schedule);
     };
     rescheduleRef.current = schedule;
+    clearTimersRef.current = clearTimers;
 
+    if (shutdownRef.current || isAppOffNow()) return () => {};
     setSyncStatus("syncing");
     if (pageIsActive()) void syncNow().then(schedule);
     else gate().suspend();
@@ -413,6 +430,7 @@ export function useSkiSession(options: {
     return () => {
       stopped = true;
       rescheduleRef.current = () => {};
+      clearTimersRef.current = () => {};
       if (timer != null) window.clearTimeout(timer);
       if (pushTimerRef.current != null) {
         window.clearTimeout(pushTimerRef.current);
@@ -439,7 +457,7 @@ export function useSkiSession(options: {
   useEffect(() => {
     if (prevGpsRef.current === options.gpsActive) return;
     prevGpsRef.current = options.gpsActive;
-    if (sessionKey && pageIsActive()) void syncNow();
+    if (!shutdownRef.current && sessionKey && pageIsActive()) void syncNow();
   }, [sessionKey, options.gpsActive, syncNow]);
 
   const create = useCallback(
@@ -679,5 +697,41 @@ export function useSkiSession(options: {
     updateProfile,
     syncNow,
     notifyFix,
+    shutdown: useCallback(async () => {
+      shutdownRef.current = true;
+      clearTimersRef.current();
+      if (pushTimerRef.current != null) {
+        window.clearTimeout(pushTimerRef.current);
+        pushTimerRef.current = null;
+      }
+      if (abortCtrlRef.current) {
+        abortCtrlRef.current.abort();
+        abortCtrlRef.current = null;
+      }
+      const active = credsRef.current;
+      if (!active) return;
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 1500);
+      try {
+        await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            action: "sync",
+            code: active.code,
+            memberId: active.memberId,
+            token: active.token,
+            gpsActive: false,
+            fix: null,
+          }),
+          keepalive: true,
+          signal: ctrl.signal,
+        });
+      } catch {
+        // never block quitting when offline
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }, []),
   };
 }

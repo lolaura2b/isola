@@ -145,7 +145,7 @@ export function DetailSheet({
       ? "max-h-[76px]"
       : snap === "peek"
         ? "max-h-[37dvh]"
-        : "max-h-[min(82dvh,calc(100dvh_-_var(--fn-space,_60px)_-_8px_-_env(safe-area-inset-top)))]";
+        : "max-h-[min(82dvh,calc(100dvh_-_var(--fn-space,_60px)_-_144px_-_env(safe-area-inset-top)))]";
 
   return (
     <div

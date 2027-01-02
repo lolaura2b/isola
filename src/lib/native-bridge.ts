@@ -28,6 +28,10 @@ export interface IsolaNativeApi {
   shareImage?: (title: string, fileName: string, base64Png: string) => boolean;
   /** Android 1.6+: opens the Android share sheet with a file (base64 content, no data: prefix). */
   shareFile?: (fileName: string, mime: string, base64: string) => boolean;
+  /** Android 1.7+: stops the location service and closes the Android task. */
+  exitApp?: () => void;
+  /** Android 1.7+: returns and clears the timestamp (ms) when the user stopped tracking from the notification. */
+  takeStoppedAt?: () => number;
 }
 
 declare global {
