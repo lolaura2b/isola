@@ -51,11 +51,12 @@ class IsolaLocationService : Service() {
         const val NOTIFICATION_ID = 2000
         const val ACTION_START = "me.grok.isola.action.START_TRACKING"
         const val ACTION_STOP = "me.grok.isola.action.STOP_TRACKING"
+        const val EXTRA_FROM_NOTIFICATION = "from_notification"
         const val ACTION_REFRESH_NOTIF = "me.grok.isola.action.REFRESH_NOTIF"
         const val ACTION_SESSION_CHANGED = "me.grok.isola.action.SESSION_CHANGED"
 
         private const val API_SESSIONS_URL = "https://isola.grok.me/api/sessions"
-        private const val USER_AGENT = "IsolaPisteAndroid/1.6"
+        private const val USER_AGENT = "IsolaPisteAndroid/1.7"
         private const val MAX_PLAUSIBLE_SPEED_MPS = 36.1
         private const val NOTIF_BG_MIN_GAP_MS = 60_000L
         private const val NETWORK_FALLBACK_INTERVAL_MS = 15_000L
@@ -81,6 +82,9 @@ class IsolaLocationService : Service() {
 
         @Volatile
         var stateCallback: ((Boolean) -> Unit)? = null
+
+        @Volatile
+        var closeAppCallback: (() -> Unit)? = null
 
         fun onAppForegrounded() {
             isAppInForeground = true
@@ -275,6 +279,12 @@ class IsolaLocationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                val fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
+                if (fromNotification) {
+                    SessionPrefs.saveStoppedAt(this, System.currentTimeMillis())
+                    SessionPrefs.getSession(this)?.let { sendInactiveSyncAsync(it) }
+                    mainHandler.post { closeAppCallback?.invoke() }
+                }
                 stopTrackingAndSelf()
                 return START_NOT_STICKY
             }
@@ -672,6 +682,41 @@ class IsolaLocationService : Service() {
         }
     }
 
+    private fun sendInactiveSyncAsync(session: StoredSession) {
+        val thread = Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                val payload = JSONObject().apply {
+                    put("action", "sync")
+                    put("code", session.code)
+                    put("memberId", session.memberId)
+                    put("token", session.token)
+                    put("gpsActive", false)
+                    put("fix", JSONObject.NULL)
+                }
+                conn = (URL(API_SESSIONS_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 1500
+                    readTimeout = 1500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+                conn.responseCode
+            } catch (_: Exception) {
+                // best-effort when offline
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+    }
+
     private enum class SyncOutcome { OK, FAILED, SESSION_INVALID }
 
     private fun syncActiveSessionToServer(session: StoredSession): SyncOutcome {
@@ -958,6 +1003,7 @@ class IsolaLocationService : Service() {
 
         val stopIntent = Intent(this, IsolaLocationService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_FROM_NOTIFICATION, true)
         }
         val stopPending = PendingIntent.getService(
             this,

@@ -84,6 +84,13 @@ class MainActivity : AppCompatActivity() {
 
         setupWebView()
         setupBackNavigation()
+        IsolaLocationService.closeAppCallback = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    finishAndRemoveTask()
+                }
+            }
+        }
 
         if (savedInstanceState == null) SosAlarm.handleIntent(this, intent)
         val initialUrl = extractDeepLinkUrl(intent) ?: BASE_URL
@@ -114,6 +121,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { pushTrackingStateToWebView(active) }
         }
         webView.onResume()
+        pushTrackingStateToWebView(IsolaLocationService.isRunning)
         IsolaLocationService.lastLocation?.let { pushLocationToWebView(it) }
         pushForegroundToWebView(true)
     }
@@ -131,6 +139,7 @@ class MainActivity : AppCompatActivity() {
         IsolaLocationService.isAppInForeground = false
         IsolaLocationService.locationCallback = null
         IsolaLocationService.stateCallback = null
+        IsolaLocationService.closeAppCallback = null
         webView.destroy()
         super.onDestroy()
     }
@@ -156,7 +165,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString IsolaPisteAndroid/1.6"
+            userAgentString = "$userAgentString IsolaPisteAndroid/1.7"
         }
 
         webView.addJavascriptInterface(IsolaNativeBridge(), "IsolaNative")
@@ -522,6 +531,24 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun isTrackingEnabled(): Boolean = IsolaLocationService.isRunning
+
+        /** Android 1.7+: stops tracking and closes the Android task completely. */
+        @JavascriptInterface
+        fun exitApp() {
+            runOnUiThread {
+                if (IsolaLocationService.isRunning) {
+                    IsolaLocationService.stop(this@MainActivity)
+                }
+                if (!isFinishing && !isDestroyed) {
+                    finishAndRemoveTask()
+                }
+            }
+        }
+
+        /** Android 1.7+: returns and clears the stop time (ms) saved when Arrêter was tapped in the notification. */
+        @JavascriptInterface
+        fun takeStoppedAt(): Long =
+            try { SessionPrefs.takeStoppedAt(applicationContext) } catch (_: Exception) { 0L }
 
         @JavascriptInterface
         fun isForeground(): Boolean = IsolaLocationService.isAppInForeground
